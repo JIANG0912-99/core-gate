@@ -13,19 +13,19 @@
 
 #define LOG(fmt, ...) fprintf(stderr, "[i] " fmt "\n", ##__VA_ARGS__)
 #define LOG_ERR(fmt, ...) fprintf(stderr, "[err] " fmt "\n", ##__VA_ARGS__)
+// 新前缀，与本项目历史输出区分
+#define LOG_K(fmt, ...) fprintf(stderr, "[krw] " fmt "\n", ##__VA_ARGS__)
 
-#define DEBUG 1  // TODO
+#define DEBUG 1
 #ifdef DEBUG
 #define LOG_DEBUG(fmt, ...) fprintf(stderr, "[debug] " fmt "\n", ##__VA_ARGS__)
 #else
 #define LOG_DEBUG(fmt, ...)
 #endif
 
-#define TARGET_FILE_SIZE 0x8000  // 2 pages
-#define MAX_OPEN_FDS 10240       // bsd/sys/syslimits.h
+#define TARGET_FILE_SIZE 0x8000
+#define MAX_OPEN_FDS 10240
 #define MAX_SOCKETS_COUNT 0x5800
-// change this if search mappings count is ever changed, since it's the only thing we mlock
-// this changes in A18 path but we don't support that yet
 #define MAX_LOCKED_SURFACES 8
 #define OS_VERSION_AT_LEAST(major, minor) (g_offsets.ios_major_version > (major) || (g_offsets.ios_major_version == (major) && g_offsets.ios_minor_version >= (minor)))
 
@@ -33,6 +33,19 @@ kern_return_t mach_vm_map(vm_map_t target_task, mach_vm_address_t* address, mach
                           boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);
 kern_return_t mach_vm_allocate(vm_map_t target, mach_vm_address_t* address, mach_vm_size_t size, int flags);
 kern_return_t mach_vm_deallocate(vm_map_t target, mach_vm_address_t address, mach_vm_size_t size);
+
+/* ============================================================
+ * KERNEL-RW FAULT FLAG
+ * 任何 KRW 原语失败都置位，调用方检查后走降级/退出，绝不死循环。
+ * ============================================================ */
+extern _Atomic int g_krw_dead;
+extern _Atomic int g_krw_last_errno;
+
+#define KRW_ALIVE() (atomic_load_explicit(&g_krw_dead, memory_order_relaxed) == 0)
+#define KRW_FAIL(errn) do { \
+    atomic_store_explicit(&g_krw_last_errno, (errn), memory_order_relaxed); \
+    atomic_store_explicit(&g_krw_dead, 1, memory_order_release); \
+} while (0)
 
 typedef struct free_thread_shared {
     _Atomic uint64_t free_thread_start;
@@ -42,6 +55,10 @@ typedef struct free_thread_shared {
     _Atomic uint64_t target_object_offset_sync;
     _Atomic uint64_t go_sync;
     _Atomic uint64_t race_sync;
+    /* 新增：物理 OOB 阶段状态，供主线程轮询后决定是否降级 */
+    _Atomic uint64_t fail_count;
+    _Atomic uint64_t last_kr;
+    _Atomic int give_up;      /* 1 = 不再尝试 mach_vm_map */
 } free_thread_shared_t;
 
 typedef struct mlock_surfaces {
@@ -62,6 +79,10 @@ typedef struct offsets {
     uint64_t proc_ro_task;
     uint64_t task_map;
     uint64_t map_pmap;
+    /* 新增：进程链表相关（默认值见 utils.c，可被运行时探测覆盖） */
+    uint64_t proc_p_list;   /* LIST_ENTRY(proc) p_list，XNU 里通常在 0x00 */
+    uint64_t proc_p_pid;    /* pid_t p_pid */
+    uint64_t proc_p_task;   /* task_t p_task（或经 p_ro->task） */
 } offsets_t;
 extern offsets_t g_offsets;
 
@@ -69,7 +90,7 @@ typedef struct pe_context {
     offsets_t offsets;
 
     char device_machine[256];
-    char* executable_name;  // oracle
+    char* executable_name;
     char read_file_path[PATH_MAX];
     char write_file_path[PATH_MAX];
 
@@ -104,7 +125,6 @@ typedef struct pe_context {
     uint64_t rw_socket_pcb;
 
     uint8_t control_data[0x20];
-    // these 2 are only used in 1 func, but we keep them here to stay faithful to original
     uint8_t early_kwrite64_write_buf[0x20];
     uint8_t kwrite_length_buffer[0x20];
 
@@ -115,12 +135,21 @@ typedef struct pe_context {
     uint64_t kernel_base;
     uint64_t kernel_slide;
 
-    mach_port_t socket_ports[MAX_SOCKETS_COUNT];    // save output mach port from fileport_makeport
-    uint64_t socket_pcb_ids[MAX_SOCKETS_COUNT];  // save pcb gencnt on this array
+    mach_port_t socket_ports[MAX_SOCKETS_COUNT];
+    uint64_t socket_pcb_ids[MAX_SOCKETS_COUNT];
     size_t socket_ports_count;
 
     mlock_surfaces_t mlock_surfaces[MAX_LOCKED_SURFACES];
     size_t mlock_surfaces_count;
+
+    /* ===== 新增：阶段状态 ===== */
+    int oob_attempts;          /* 物理 OOB 已尝试轮数 */
+    int oob_max_attempts;      /* 上限，默认 3 */
+    bool krw_ready;            /* socket KRW 是否已建立（此后不再依赖竞态） */
+    uint64_t self_proc;
+    uint64_t self_task;
+    uint64_t target_proc;      /* 游戏进程 proc */
+    uint64_t target_task;      /* 游戏进程 task */
 } pe_context_t;
 extern pe_context_t g_ctx;
 
