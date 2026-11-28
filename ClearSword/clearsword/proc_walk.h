@@ -14,8 +14,8 @@ uint64_t proc_find_self(void);
 /* proc → task（经 p_ro->task） */
 uint64_t proc_task(uint64_t proc);
 
-/* 运行时探测 p_ro 偏移，成功返回 true 并输出 task */
-bool proc_probe_task_layout(uint64_t self_proc, uint64_t* out_task);
+/* 安全 dump proc 头部（只读已知有效区域，不做探测，不会 panic） */
+void proc_dump_header(uint64_t proc, uint32_t size);
 
 /* 运行时探测 p_pid / p_list 的字段偏移，成功返回 true 并填入 g_offsets */
 bool proc_probe_layout(uint64_t self_proc, int self_pid);
