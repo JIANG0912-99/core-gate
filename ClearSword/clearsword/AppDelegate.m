@@ -1,36 +1,101 @@
 #import "AppDelegate.h"
+#import "poc.h"
 
-@interface AppDelegate ()
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
 
-@end
+#define DS_LOG_MAX_LINES 2000
+
+static UITextView *gLogView = nil;
+static int gPipeFd[2] = {-1, -1};
+static pthread_t gReaderThread;
+
+static void *ds_log_reader(void *arg) {
+    (void)arg;
+    char buf[4096];
+    while (1) {
+        ssize_t n = read(gPipeFd[0], buf, sizeof(buf) - 1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        buf[n] = '\0';
+        NSString *s = [NSString stringWithUTF8String:buf];
+        if (!s) continue;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITextView *tv = gLogView;
+            if (!tv) return;
+            [tv insertText:s];
+            NSString *cur = tv.text;
+            if (cur.length > 0) {
+                if ([[cur componentsSeparatedByString:@"\n"] count] > DS_LOG_MAX_LINES) {
+                    tv.text = @"(log truncated)\n";
+                }
+                [tv scrollRangeToVisible:NSMakeRange(tv.text.length, 0)];
+            }
+        });
+    }
+    return NULL;
+}
 
 @implementation AppDelegate
 
-- (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)launchOptions {
+- (BOOL)application:(UIApplication *)application
+        didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor blackColor];
+
+    gLogView = [[UITextView alloc] initWithFrame:vc.view.bounds];
+    gLogView.backgroundColor = [UIColor blackColor];
+    gLogView.textColor = [UIColor greenColor];
+    gLogView.font = [UIFont fontWithName:@"Menlo" size:10];
+    gLogView.editable = NO;
+    gLogView.selectable = NO;
+    gLogView.scrollEnabled = YES;
+    gLogView.alwaysBounceVertical = YES;
+    gLogView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                UIViewAutoresizingFlexibleHeight;
+    [vc.view addSubview:gLogView];
+
+    fflush(stdout);
+    fflush(stderr);
+
+    if (pipe(gPipeFd) == 0) {
+        dup2(gPipeFd[1], STDOUT_FILENO);
+        dup2(gPipeFd[1], STDERR_FILENO);
+        close(gPipeFd[1]);
+        setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
+
+        pthread_create(&gReaderThread, NULL, ds_log_reader, NULL);
+        pthread_detach(gReaderThread);
+    }
+
+    // 延迟一个 runloop 设 root（兜底：主方案是 Info.plist 已删 UIMainStoryboardFile）
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        w.rootViewController = vc;
+        self.window = w;
+        [w makeKeyAndVisible];
+    });
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        int ret = clearsword_run();
+        printf("\n=== clearsword_run() returned %d ===\n", ret);
+    });
+
     return YES;
 }
 
-- (void)applicationWillResignActive:(UIApplication*)application {
-    // Sent when the application is about to move from active to inactive state. This can occur for certain types of temporary interruptions (such as an incoming phone call or SMS message) or when the
-    // user quits the application and it begins the transition to the background state. Use this method to pause ongoing tasks, disable timers, and invalidate graphics rendering callbacks. Games
-    // should use this method to pause the game.
-}
-
-- (void)applicationDidEnterBackground:(UIApplication*)application {
-    // Use this method to release shared resources, save user data, invalidate timers, and store enough application state information to restore your application to its current state in case it is
-    // terminated later. If your application supports background execution, this method is called instead of applicationWillTerminate: when the user quits.
-}
-
-- (void)applicationWillEnterForeground:(UIApplication*)application {
-    // Called as part of the transition from the background to the active state; here you can undo many of the changes made on entering the background.
-}
-
-- (void)applicationDidBecomeActive:(UIApplication*)application {
-    // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
-}
-
-- (void)applicationWillTerminate:(UIApplication*)application {
-    // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
-}
+- (void)applicationWillResignActive:(UIApplication *)application {}
+- (void)applicationDidEnterBackground:(UIApplication *)application {}
+- (void)applicationWillEnterForeground:(UIApplication *)application {}
+- (void)applicationDidBecomeActive:(UIApplication *)application {}
+- (void)applicationWillTerminate:(UIApplication *)application {}
 
 @end
