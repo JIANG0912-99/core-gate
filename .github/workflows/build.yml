@@ -6,11 +6,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile
+      - name: Build
         run: |
           chmod +x build.sh
           ./build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: dsexploit-dylib
-          path: DsExploit.dylib
+          name: dstest
+          path: out/
