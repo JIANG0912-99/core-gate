@@ -70,76 +70,39 @@ uint64_t proc_task(uint64_t proc) {
 }
 
 /*
- * 运行时探测 p_ro 偏移。
- * 判据（三重验证，任意一层不成立就换下一个候选）：
- *   ① proc + off 处的值是内核指针 cand
- *   ② cand + proc_ro_task 处的值是内核指针 task
- *   ③ task + task_map 处的值是内核指针 map
- * 通过后把 off 写回 g_offsets.proc_p_ro，并输出 task。
+ * 安全 dump：只读 self_proc 起始的已知有效区域（proc 结构头部一定映射），
+ * 绝不放射式读未知地址 —— 读无效内核地址会直接 panic。
  */
-bool proc_probe_task_layout(uint64_t self_proc, uint64_t* out_task) {
-    if (!is_kptr(self_proc)) {
-        return false;
+void proc_dump_header(uint64_t proc, uint32_t size) {
+    if (!is_kptr(proc)) {
+        LOG_K("proc_dump_header: 非法 proc");
+        return;
     }
-
-    uint8_t buf[0x400];
+    if (size > 0x200) {
+        size = 0x200;
+    }
+    uint8_t buf[0x200];
     memset(buf, 0, sizeof(buf));
-    if (!kread_length(self_proc, buf, sizeof(buf))) {
-        LOG_K("proc_task_layout: 读 proc 失败");
-        return false;
+    if (!kread_length(proc, buf, size)) {
+        LOG_K("proc_dump_header: 读 proc 头部失败");
+        return;
     }
 
-    LOG_K("proc_task_layout: 在 proc 前 0x400 字节里找 p_ro（ro_task=0x%llx map=0x%llx）",
-          (unsigned long long)g_ctx.offsets.proc_ro_task,
-          (unsigned long long)g_ctx.offsets.task_map);
+    LOG_K("=== proc 头部 dump  基址=0x%llx  长度=0x%x ===",
+          (unsigned long long)proc, size);
 
-    for (int off = 0; off + 8 <= (int)sizeof(buf); off += 8) {
-        if (!KRW_ALIVE()) {
-            return false;
-        }
-        uint64_t cand = 0;
-        memcpy(&cand, buf + off, 8);
-        if (!is_kptr(cand)) {
-            continue;
-        }
-
-        uint64_t task = 0;
-        if (!early_kread64_checked(cand + g_ctx.offsets.proc_ro_task, &task)) {
-            continue;
-        }
-        if (!is_kptr(task)) {
-            continue;
-        }
-
-        uint64_t map = 0;
-        if (!early_kread64_checked(task + g_ctx.offsets.task_map, &map)) {
-            continue;
-        }
-        if (!is_kptr(map)) {
-            continue;
-        }
-
-        LOG_K("proc_task_layout: p_ro 偏移 = 0x%x  p_ro=0x%llx task=0x%llx map=0x%llx",
-              off, (unsigned long long)cand, (unsigned long long)task,
-              (unsigned long long)map);
-        g_offsets.proc_p_ro = (uint64_t)off;
-        if (out_task) {
-            *out_task = task;
-        }
-        return true;
-    }
-
-    LOG_K("proc_task_layout: 三重验证全部失败（可能 proc_ro_task 或 task_map 偏移也不对）");
-    /* 诊断输出：列出 proc 前 0x200 字节内所有内核指针，供下一轮定位 */
-    LOG_K("proc_task_layout: proc 内的内核指针候选——");
-    for (int off = 0; off + 8 <= 0x200; off += 8) {
+    /* 8 字节视图：直接能看出哪些是指针 */
+    for (uint32_t i = 0; i + 8 <= size; i += 8) {
         uint64_t v = 0;
-        memcpy(&v, buf + off, 8);
+        memcpy(&v, buf + i, 8);
+        const char *tag = "";
         if (is_kptr(v)) {
-            LOG_K("  [+0x%03x] = 0x%llx", off, (unsigned long long)v);
+            tag = "  <KPTR>";
+        } else if (v != 0) {
+            tag = "  <data>";
         }
+        LOG_K("  +%03x: %016llx%s", i, (unsigned long long)v, tag);
     }
-    return false;
 }
 
 /*
@@ -175,36 +138,12 @@ bool proc_probe_layout(uint64_t self_proc, int self_pid) {
     }
     LOG_K("proc_probe_layout: p_pid 偏移 = 0x%x", g_pid_off);
 
-    /* ② 找 p_list.le_next：指向另一个 proc，且对方同一偏移处的 pid 合理 */
-    g_list_off = -1;
-    for (int off = 0; off + 8 <= PROC_SCAN_SIZE; off += 8) {
-        uint64_t cand = 0;
-        memcpy(&cand, buf + off, 8);
-        if (!is_kptr(cand) || cand == self_proc) {
-            continue;
-        }
-        /* 读对方的 pid 字段做校验（pid 可能跨 32 字节边界，按对齐块读） */
-        uint64_t blk = cand + (g_pid_off & ~0x1fULL);
-        uint8_t tmp[EARLY_KRW_LENGTH];
-        memset(tmp, 0, sizeof(tmp));
-        if (!early_kread_checked(blk, tmp, sizeof(tmp))) {
-            continue;
-        }
-        int other_pid = 0;
-        memcpy(&other_pid, tmp + (g_pid_off & 0x1f), 4);
-        if (other_pid > 0 && other_pid < PID_SANE_MAX) {
-            g_list_off = off;
-            LOG_K("proc_probe_layout: p_list.le_next 偏移 = 0x%x（邻居 pid=%d）",
-                  g_list_off, other_pid);
-            break;
-        }
-    }
-    if (g_list_off < 0) {
-        LOG_K("proc_probe_layout: 未找到 p_list（链表指针不可用）");
-        return false;
-    }
-
-    g_offsets.proc_p_list = (uint64_t)g_list_off;
+    /*
+     * 注意：这里【不做】p_list 的放射式验证读。
+     * 早期版本对每个候选指针做 early_kread(cand + off) 验证，
+     * 一旦候选是无效地址就会直接内核 panic。
+     * 链表偏移改为从 proc 头部 dump 里离线判定，再写死到 offsets。
+     */
     g_offsets.proc_p_pid = (uint64_t)g_pid_off;
     return true;
 }
