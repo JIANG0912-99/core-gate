@@ -70,6 +70,79 @@ uint64_t proc_task(uint64_t proc) {
 }
 
 /*
+ * 运行时探测 p_ro 偏移。
+ * 判据（三重验证，任意一层不成立就换下一个候选）：
+ *   ① proc + off 处的值是内核指针 cand
+ *   ② cand + proc_ro_task 处的值是内核指针 task
+ *   ③ task + task_map 处的值是内核指针 map
+ * 通过后把 off 写回 g_offsets.proc_p_ro，并输出 task。
+ */
+bool proc_probe_task_layout(uint64_t self_proc, uint64_t* out_task) {
+    if (!is_kptr(self_proc)) {
+        return false;
+    }
+
+    uint8_t buf[0x400];
+    memset(buf, 0, sizeof(buf));
+    if (!kread_length(self_proc, buf, sizeof(buf))) {
+        LOG_K("proc_task_layout: 读 proc 失败");
+        return false;
+    }
+
+    LOG_K("proc_task_layout: 在 proc 前 0x400 字节里找 p_ro（ro_task=0x%llx map=0x%llx）",
+          (unsigned long long)g_ctx.offsets.proc_ro_task,
+          (unsigned long long)g_ctx.offsets.task_map);
+
+    for (int off = 0; off + 8 <= (int)sizeof(buf); off += 8) {
+        if (!KRW_ALIVE()) {
+            return false;
+        }
+        uint64_t cand = 0;
+        memcpy(&cand, buf + off, 8);
+        if (!is_kptr(cand)) {
+            continue;
+        }
+
+        uint64_t task = 0;
+        if (!early_kread64_checked(cand + g_ctx.offsets.proc_ro_task, &task)) {
+            continue;
+        }
+        if (!is_kptr(task)) {
+            continue;
+        }
+
+        uint64_t map = 0;
+        if (!early_kread64_checked(task + g_ctx.offsets.task_map, &map)) {
+            continue;
+        }
+        if (!is_kptr(map)) {
+            continue;
+        }
+
+        LOG_K("proc_task_layout: p_ro 偏移 = 0x%x  p_ro=0x%llx task=0x%llx map=0x%llx",
+              off, (unsigned long long)cand, (unsigned long long)task,
+              (unsigned long long)map);
+        g_offsets.proc_p_ro = (uint64_t)off;
+        if (out_task) {
+            *out_task = task;
+        }
+        return true;
+    }
+
+    LOG_K("proc_task_layout: 三重验证全部失败（可能 proc_ro_task 或 task_map 偏移也不对）");
+    /* 诊断输出：列出 proc 前 0x200 字节内所有内核指针，供下一轮定位 */
+    LOG_K("proc_task_layout: proc 内的内核指针候选——");
+    for (int off = 0; off + 8 <= 0x200; off += 8) {
+        uint64_t v = 0;
+        memcpy(&v, buf + off, 8);
+        if (is_kptr(v)) {
+            LOG_K("  [+0x%03x] = 0x%llx", off, (unsigned long long)v);
+        }
+    }
+    return false;
+}
+
+/*
  * 探测 p_pid 偏移：在 proc 前 PROC_SCAN_SIZE 字节里找等于 self_pid 的 4 字节。
  * 只接受「解引用后仍在本 proc 内」的语义校验：p_pid 是 int，值必须匹配。
  */
