@@ -1,5 +1,5 @@
 #!/bin/bash
-# 在 macOS 上编译授权模块，产物直接命名为 CCCoreLicense.dylib
+# 编译授权模块（arm64e），产物命名为 CCCoreLicense.dylib
 # 用法: ./build.sh [输出路径]
 set -e
 cd "$(dirname "$0")"
@@ -12,10 +12,9 @@ xcrun -sdk iphoneos clang -dynamiclib \
   -target arm64e-apple-ios17.0 \
   -isysroot "$SDK" \
   -fobjc-arc -O2 \
-  -fvisibility=hidden \
-  -framework Foundation -framework UIKit -framework Security \
+  -framework Foundation -framework UIKit -framework Security -framework QuartzCore \
   -install_name @executable_path/CCCoreLicense.dylib \
-  MyGate.m -o "$OUT"
+  MyGate.m MGHome.m -o "$OUT"
 
 echo "[+] built: $OUT"
 xcrun -sdk iphoneos size "$OUT" 2>/dev/null || true
