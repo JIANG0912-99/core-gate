@@ -6,12 +6,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build ipa
+      - name: Build
         working-directory: ClearSword
         run: |
-          make ipa
-          ls -la *.ipa
+          chmod +x build.sh
+          bash build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: clearsword
-          path: ClearSword/*.ipa
+          name: clearsword-ipa
+          path: ClearSword/clearsword.ipa
