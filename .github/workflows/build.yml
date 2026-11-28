@@ -6,12 +6,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        working-directory: ClearSword
+      - name: Build kami dylib
         run: |
-          chmod +x build.sh
-          bash build.sh
+          chmod +x dylib/build.sh
+          bash dylib/build.sh build/CCCoreLicense.dylib
+          ls -la build/
       - uses: actions/upload-artifact@v4
         with:
-          name: clearsword-ipa
-          path: ClearSword/clearsword.ipa
+          name: cclicense
+          path: build/CCCoreLicense.dylib
