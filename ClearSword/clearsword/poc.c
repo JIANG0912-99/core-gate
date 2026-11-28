@@ -393,16 +393,14 @@ int clearsword_run(void) {
         goto cleanup;
     }
 
-    uint64_t self_task = 0;
-    if (!proc_probe_task_layout(self_proc, &self_task)) {
-        LOG_K("p_ro 探测失败，退回当前偏移 0x%llx 再试一次",
-              (unsigned long long)g_ctx.offsets.proc_p_ro);
-        self_task = proc_task(self_proc);
-    }
+    /* 安全诊断：只 dump proc 头部（该地址已验证映射），不做任何放射式探测读 */
+    proc_dump_header(self_proc, 0x100);
+
+    uint64_t self_task = proc_task(self_proc);
     LOG_K("self_task: %#llx", (unsigned long long)self_task);
     g_ctx.self_task = self_task;
     if (!self_task) {
-        LOG_ERR("拿不到 self_task，停止");
+        LOG_ERR("拿不到 self_task（p_ro 偏移需按上面的 dump 修正），先停在这里");
         ret = -1;
         goto cleanup;
     }
