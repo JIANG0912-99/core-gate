@@ -167,6 +167,7 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
     g_ctx.iov.iov_len = offset + size;
     pwrite(g_ctx.write_fd, buffer, size, 0x3f00 + offset);
 
+    int write_map_fails = 0;
     for (uint64_t try_idx = 0; try_idx < 20; try_idx++) {
         if (!KRW_ALIVE()) {
             return KERN_FAILURE;
@@ -181,7 +182,6 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
             }
             if (++wait_spins > 20000) {
                 atomic_store_explicit(&g_ctx.shared->race_sync, 0, memory_order_seq_cst);
-                atomic_store_explicit(&g_ctx.shared->give_up, 1, memory_order_release);
                 LOG_ERR("physical_oob_write_mo: race_sync 未归零");
                 return KERN_FAILURE;
             }
@@ -194,12 +194,18 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                         VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, g_ctx.pc_object, 0, false,
                         VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            LOG_ERR("physical_oob_write_mo: mach_vm_map: %s (%d)", mach_error_string(kr), kr);
+            LOG_ERR("physical_oob_write_mo: mach_vm_map: %s (%d) 第 %d 次",
+                    mach_error_string(kr), kr, write_map_fails + 1);
+            write_map_fails++;
             atomic_store_explicit(&g_ctx.shared->last_kr, (uint64_t)kr, memory_order_seq_cst);
             atomic_fetch_add_explicit(&g_ctx.shared->fail_count, 1, memory_order_seq_cst);
-            atomic_store_explicit(&g_ctx.shared->give_up, 1, memory_order_release);
-            return kr;
+            /* 连续失败到阈值才放弃这一轮，不因为一次抖动就整体停摆 */
+            if (write_map_fails >= OOB_MAP_FAIL_LIMIT) {
+                return kr;
+            }
+            continue;
         }
+        write_map_fails = 0;
     }
 
     atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
