@@ -8,10 +8,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile
         run: |
-          clang -dynamiclib -arch arm64e -isysroot $(xcrun --sdk iphoneos --show-sdk-path) -miphoneos-version-min=17.0 -fobjc-arc -O2 -framework Foundation -framework UIKit -install_name @executable_path/MGUnlock.dylib MGUnlock.m -o MGUnlock.dylib
-          ls -la MGUnlock.dylib
-          file MGUnlock.dylib
+          chmod +x build.sh
+          ./build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: unlock-dylib
-          path: MGUnlock.dylib
+          name: dsexploit-dylib
+          path: DsExploit.dylib
