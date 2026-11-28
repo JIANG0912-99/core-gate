@@ -9,8 +9,10 @@ jobs:
       - name: Build kami dylib
         run: |
           chmod +x dylib/build.sh
-          bash dylib/build.sh build/CCCoreLicense.dylib
-          ls -la build/
+          bash dylib/build.sh "$GITHUB_WORKSPACE/build/CCCoreLicense.dylib"
+          echo "--- output ---"
+          ls -la "$GITHUB_WORKSPACE/build/" || true
+          file "$GITHUB_WORKSPACE/build/CCCoreLicense.dylib" || true
       - uses: actions/upload-artifact@v4
         with:
           name: cclicense
