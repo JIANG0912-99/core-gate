@@ -200,6 +200,116 @@ uint64_t proc_find_by_pid(int target_pid) {
     return 0;
 }
 
+/*
+ * 不用 sysctl（沙盒会拒绝 KERN_PROC_ALL），
+ * 直接遍历内核 proc 链表读 p_comm 做子串匹配。
+ * p_comm 偏移默认 0x57d（iOS 18.x），长度 17 字节（MAXCOMLEN+1）。
+ */
+uint64_t proc_find_by_name(const char *needle) {
+    if (!needle || !needle[0]) {
+        return 0;
+    }
+    int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
+    int name_off = (int)g_ctx.offsets.proc_p_name;
+    if (list_off < 0 || name_off <= 0) {
+        LOG_K("proc_find_by_name: 偏移不可用 list=0x%x name=0x%x", list_off, name_off);
+        return 0;
+    }
+
+    uint64_t self = g_ctx.self_proc;
+    if (!is_kptr(self)) {
+        return 0;
+    }
+
+    /* p_comm 可能跨 32 字节块，按对齐块读 0x60 字节再切片 */
+    const uint32_t base = (uint32_t)(name_off & ~0x1f);
+    const uint32_t slice = (uint32_t)name_off - base;
+    uint8_t blk[0x80];
+
+    uint64_t cur = self;
+    for (int i = 0; i < MAX_PROC_WALK; i++) {
+        if (!KRW_ALIVE()) {
+            return 0;
+        }
+        memset(blk, 0, sizeof(blk));
+        if (!kread_length(cur + base, blk, 0x60)) {
+            return 0;
+        }
+        char comm[18];
+        memset(comm, 0, sizeof(comm));
+        memcpy(comm, blk + slice, 17);
+        comm[17] = '\0';
+
+        if (comm[0] != '\0' && strstr(comm, needle) != NULL) {
+            LOG_K("proc_find_by_name: 命中 '%s' @ proc=0x%llx（走了 %d 步）",
+                  comm, (unsigned long long)cur, i);
+            return cur;
+        }
+
+        uint64_t next = 0;
+        if (!early_kread64_checked(cur + (uint64_t)list_off, &next)) {
+            return 0;
+        }
+        if (!is_kptr(next) || next == cur || next == self) {
+            break;
+        }
+        cur = next;
+    }
+    LOG_K("proc_find_by_name: 遍历结束未找到含 '%s' 的进程", needle);
+    return 0;
+}
+
+void proc_list_names(int limit) {
+    uint64_t self = g_ctx.self_proc;
+    if (!is_kptr(self)) {
+        return;
+    }
+    int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
+    int name_off = (int)g_ctx.offsets.proc_p_name;
+    if (list_off < 0 || name_off <= 0) {
+        return;
+    }
+    const uint32_t base = (uint32_t)(name_off & ~0x1f);
+    const uint32_t slice = (uint32_t)name_off - base;
+    uint8_t blk[0x80];
+
+    LOG_K("=== 内核进程名列表（前 %d 个）===", limit);
+    uint64_t cur = self;
+    for (int i = 0; i < MAX_PROC_WALK && i < limit; i++) {
+        if (!KRW_ALIVE()) {
+            break;
+        }
+        memset(blk, 0, sizeof(blk));
+        if (!kread_length(cur + base, blk, 0x60)) {
+            break;
+        }
+        char comm[18];
+        memset(comm, 0, sizeof(comm));
+        memcpy(comm, blk + slice, 17);
+        comm[17] = '\0';
+
+        int pid = 0;
+        int pid_off = (g_pid_off >= 0) ? g_pid_off : (int)g_ctx.offsets.proc_p_pid;
+        if (pid_off > 0) {
+            uint8_t pb[EARLY_KRW_LENGTH];
+            memset(pb, 0, sizeof(pb));
+            if (early_kread_checked(cur + (uint64_t)(pid_off & ~0x1f), pb, sizeof(pb))) {
+                memcpy(&pid, pb + (pid_off & 0x1f), 4);
+            }
+        }
+        LOG_K("  [%02d] pid=%d comm=%s", i, pid, comm[0] ? comm : "(空)");
+
+        uint64_t next = 0;
+        if (!early_kread64_checked(cur + (uint64_t)list_off, &next)) {
+            break;
+        }
+        if (!is_kptr(next) || next == cur || next == self) {
+            break;
+        }
+        cur = next;
+    }
+}
+
 int proc_pid_from_sysctl(const char *name_hint) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
     size_t size = 0;
