@@ -14,6 +14,7 @@
 #include "map_walk.h"
 #include "smr.h"
 #include "scan_ptov.h"
+#include "xpf_bridge.h"
 #include "proc_walk.h"
 #include "socket.h"
 #include "surface.h"
