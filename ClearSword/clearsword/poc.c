@@ -543,13 +543,46 @@ int clearsword_run(void) {
                             LOG_K("gPhysBase 合理: %s   gVirtBase 合理: %s",
                                   phys_ok ? "YES" : "NO", virt_ok ? "YES" : "NO");
                             if (phys_ok && virt_ok) {
-                                LOG_K("★★★ 页表翻译输入全部就绪（phys=0x%llx virt=0x%llx 差=0x%llx）",
-                                      (unsigned long long)gphys,
-                                      (unsigned long long)gvirt,
-                                      (unsigned long long)(gvirt - gphys));
+                                LOG_K("★ gVirtBase 验证通过（gPhysBase 在 iOS 18 语义已变，vm.m 方案不需要它）");
                             }
                         } else {
                             LOG_ERR("xpf 未返回 gPhysBase/gVirtBase，无法验证");
+                        }
+
+                        /*
+                         * ===== slide 交叉验证（用 proc 链表，比 gPhysBase 可靠）=====
+                         * allproc 是链表头（allproc.lh_first @ +0），第一个 proc 应为 launchd(pid=1)
+                         * kernproc 是结构体本体，其 p_pid 应为 0
+                         * 这两个指针后面 proc_find_by_name 已经独立验证过，可以互相印证。
+                         */
+                        LOG_K("=== slide 交叉验证（proc 链表）===");
+                        if (vals[5]) {   /* allproc */
+                            uint64_t allproc_addr = vals[5] + slide;
+                            uint64_t first_proc = early_kread64(allproc_addr);
+                            LOG_K("allproc @0x%llx -> 0x%llx",
+                                  (unsigned long long)allproc_addr,
+                                  (unsigned long long)first_proc);
+                            if (first_proc && (first_proc >> 40) == 0xffffff) {
+                                int pid = (int)(early_kread64(first_proc + g_ctx.offsets.proc_p_pid) & 0xFFFFFFFF);
+                                LOG_K("  第一个 proc pid = %d（期望 1 = launchd）%s",
+                                      pid, pid == 1 ? "  ✅ slide 正确" : "  ⚠️ 可疑");
+                            } else {
+                                LOG_ERR("  allproc 链表头无效");
+                            }
+                        }
+                        if (vals[6]) {   /* kernproc（结构体本体） */
+                            uint64_t kernproc_addr = vals[6] + slide;
+                            int kpid = (int)(early_kread64(kernproc_addr + g_ctx.offsets.proc_p_pid) & 0xFFFFFFFF);
+                            LOG_K("kernproc @0x%llx p_pid = %d（期望 0）%s",
+                                  (unsigned long long)kernproc_addr, kpid,
+                                  kpid == 0 ? "  ✅ slide 正确" : "  ⚠️ 可疑");
+                        }
+                        if (vals[7]) {   /* rootvnode */
+                            uint64_t rv_addr = vals[7] + slide;
+                            uint64_t rv = early_kread64(rv_addr);
+                            LOG_K("rootvnode @0x%llx -> 0x%llx %s",
+                                  (unsigned long long)rv_addr, (unsigned long long)rv,
+                                  (rv && (rv >> 40) == 0xffffff) ? "✅" : "⚠️");
                         }
                         xpf_bridge_stop();
                     } else {
