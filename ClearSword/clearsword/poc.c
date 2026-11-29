@@ -430,24 +430,26 @@ int clearsword_run(void) {
           (unsigned long long)g_ctx.offsets.proc_ro_task,
           (unsigned long long)g_ctx.offsets.task_map);
 
-    /* ===== 找目标游戏进程（纯 socket KRW，不碰物理地址） ===== */
+    /* ===== 找目标游戏进程：遍历内核 proc 链表（sysctl 在沙盒里会被拒） ===== */
     {
-        int game_pid = proc_pid_from_sysctl(GAME_PROC_HINT);
-        if (game_pid > 0) {
-            uint64_t game_task = proc_task_for_pid(game_pid);
-            LOG_K("game: pid=%d proc=%#llx task=%#llx",
-                  game_pid,
-                  (unsigned long long)g_ctx.target_proc,
-                  (unsigned long long)game_task);
+        uint64_t game_proc = proc_find_by_name(GAME_PROC_HINT);
+        if (game_proc) {
+            g_ctx.target_proc = game_proc;
+            uint64_t game_task = proc_task(game_proc);
+            g_ctx.target_task = game_task;
+            LOG_K("game: proc=%#llx task=%#llx",
+                  (unsigned long long)game_proc, (unsigned long long)game_task);
             if (game_task) {
                 uint64_t game_map = early_kread64(game_task + g_ctx.offsets.task_map);
                 LOG_K("game: task->map = %#llx", (unsigned long long)game_map);
-                proc_dump(g_ctx.target_proc);
+                proc_dump(game_proc);
             } else {
-                LOG_ERR("拿到了游戏 pid 但取不到 task");
+                LOG_ERR("找到目标 proc 但取不到 task");
             }
         } else {
-            LOG_ERR("sysctl 没找到目标进程 '%s'（游戏没在跑？）", GAME_PROC_HINT);
+            LOG_ERR("内核链表里没找到含 '%s' 的进程（游戏没在跑？）", GAME_PROC_HINT);
+            /* 诊断：把进程名列表打出来，方便修正匹配关键字 */
+            proc_list_names(40);
         }
     }
 
