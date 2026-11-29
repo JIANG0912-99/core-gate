@@ -476,13 +476,34 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * ===== 移植自 lara/kexploit/TaskRop/vm.m：遍历游戏 vm_map =====
-                 * 只读操作（kread64 链表 + entry 区间），不写内核内存。
-                 * 目的：确认 vm_map 结构偏移（0x10 / 0x20 / entry+0x10）在本机成立。
+                 * ===== vm_map header 探测（极端保守：只读 2 个值）=====
+                 * 上版遍历链表时踩到无效指针导致重启。
+                 * 这里只读 header 的 links.next 和 nentries，不做任何解引用。
+                 * 偏移依据 lara offsets.m：off_vm_map_hdr=0x10，
+                 * vm_map_header.links.next @+0，nentries @+0x20。
                  */
-                LOG_K("=== 游戏 vm_map 遍历（移植自 lara vm.m，只读）===");
-                int dumped = vm_map_dump(game_map, 20);
-                LOG_K("vm_map 遍历完成，打印 %d 个 entry", dumped);
+                LOG_K("=== vm_map header 探测（只读 2 个值）===");
+                if (game_map && (game_map >> 40) == 0xffffff) {
+                    uint64_t hdr = game_map + 0x10;
+                    uint64_t first = early_kread64(hdr + 0x00);
+                    uint64_t nent_raw = early_kread64(hdr + 0x20);
+                    LOG_K("game_map = 0x%llx", (unsigned long long)game_map);
+                    LOG_K("  header      = 0x%llx", (unsigned long long)hdr);
+                    LOG_K("  links.next  = 0x%llx  (PAC剥离后 0x%llx)",
+                          (unsigned long long)first,
+                          (unsigned long long)ds_xpaci(first));
+                    LOG_K("  nentries    = 0x%llx (低32位 %u)",
+                          (unsigned long long)nent_raw,
+                          (unsigned)(nent_raw & 0xFFFFFFFFULL));
+                    uint64_t fe = ds_xpaci(first);
+                    if (fe && (fe >> 40) == 0xffffff) {
+                        LOG_K("  → first entry 格式合法，下次做单步遍历");
+                    } else {
+                        LOG_ERR("  → first entry 非法，vm_map 偏移可能不对");
+                    }
+                } else {
+                    LOG_ERR("game_map 不是内核指针，跳过");
+                }
 
                 /*
                  * 用 lara 的 libxpf（现成方案）解析 kernelcache 拿符号。
