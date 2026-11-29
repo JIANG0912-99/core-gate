@@ -506,6 +506,18 @@ int clearsword_run(void) {
                 } else {
                     LOG_ERR("三个候选都不是 itk_self，需要扩大 dump 范围");
                 }
+
+                /* 汇总框：方便一眼截图关键结果 */
+                LOG_K("");
+                LOG_K("########## 关键结果汇总 ##########");
+                LOG_K("kernel_base : 0x%llx", (unsigned long long)g_ctx.kernel_base);
+                LOG_K("game_proc   : 0x%llx", (unsigned long long)g_ctx.target_proc);
+                LOG_K("game_task   : 0x%llx", (unsigned long long)g_ctx.target_task);
+                LOG_K("itk_space   : 0x%llx", (unsigned long long)itk);
+                LOG_K("itk_self    : 0x%llx  (offset 0x%llx)",
+                      (unsigned long long)itk_self_found,
+                      (unsigned long long)itk_self_off);
+                LOG_K("##################################");
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
