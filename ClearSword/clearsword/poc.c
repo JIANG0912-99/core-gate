@@ -473,17 +473,18 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * 下一层：task->itk_self（task 自己的 ipc_port）。
-                 * 只读这一个值，不做任何解引用 —— 偏移若不对，
-                 * 继续读 port->kobject 会直接 panic。
+                 * 探测 itk_self：以已验证的 itk_space(0x318) 为锚点，
+                 * dump 0x2f0-0x340 这一段。只读，task 结构内必然已映射。
                  */
-                uint64_t itk_self = ds_xpaci(early_kread64(game_task + 0x310));
-                LOG_K("game: task+0x310 (itk_self?) = 0x%llx",
-                      (unsigned long long)itk_self);
-                if (itk_self && (itk_self >> 40) == 0xffffff) {
-                    LOG_K("itk_self 格式合法（下版再验 kobject 是否指回 task）");
-                } else {
-                    LOG_ERR("task+0x310 不像 ipc_port，偏移可能不对");
+                LOG_K("=== 探测 task->itk_self（dump 0x2f0-0x340，锚点 itk_space@0x318）===");
+                for (uint64_t off = 0x2f0; off <= 0x340; off += 8) {
+                    uint64_t raw = early_kread64(game_task + off);
+                    uint64_t dec = ds_xpaci(raw);
+                    const char *mark = (off == 0x318) ? "  <-- itk_space" : "";
+                    LOG_K("  task+0x%03llx: raw=0x%016llx dec=0x%016llx%s",
+                          (unsigned long long)off,
+                          (unsigned long long)raw,
+                          (unsigned long long)dec, mark);
                 }
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
