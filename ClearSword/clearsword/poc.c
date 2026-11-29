@@ -512,6 +512,45 @@ int clearsword_run(void) {
                         LOG_K("allproc       = 0x%llx", (unsigned long long)vals[5]);
                         LOG_K("kernproc      = 0x%llx", (unsigned long long)vals[6]);
                         LOG_K("rootvnode     = 0x%llx", (unsigned long long)vals[7]);
+
+                        /*
+                         * 验证 xpf 符号可用性：
+                         * vals 里是 kernelcache 的【静态地址】，运行时地址 = 静态 + slide。
+                         * 读 gPhysBase / gVirtBase 的【值】，值必须合理才说明符号没解析错。
+                         */
+                        uint64_t slide = g_ctx.kernel_base - 0xfffffff007004000ULL;
+                        LOG_K("=== slide 校验 ===");
+                        LOG_K("kernel_base = 0x%llx", (unsigned long long)g_ctx.kernel_base);
+                        LOG_K("slide       = 0x%llx", (unsigned long long)slide);
+
+                        if (vals[1] && vals[2]) {
+                            uint64_t gphys_addr = vals[1] + slide;
+                            uint64_t gvirt_addr = vals[2] + slide;
+                            uint64_t gpsz_addr = vals[3] + slide;
+                            uint64_t gphys = early_kread64(gphys_addr);
+                            uint64_t gvirt = early_kread64(gvirt_addr);
+                            uint64_t gpsz = early_kread64(gpsz_addr);
+                            LOG_K("=== gPhysBase/gVirtBase 实际值 ===");
+                            LOG_K("gPhysBase @0x%llx -> 0x%llx",
+                                  (unsigned long long)gphys_addr, (unsigned long long)gphys);
+                            LOG_K("gVirtBase @0x%llx -> 0x%llx",
+                                  (unsigned long long)gvirt_addr, (unsigned long long)gvirt);
+                            LOG_K("gPhysSize @0x%llx -> 0x%llx",
+                                  (unsigned long long)gpsz_addr, (unsigned long long)gpsz);
+
+                            bool phys_ok = (gphys >= 0x800000000ULL && gphys < 0x1000000000ULL);
+                            bool virt_ok = ((gvirt >> 40) == 0xffffff);
+                            LOG_K("gPhysBase 合理: %s   gVirtBase 合理: %s",
+                                  phys_ok ? "YES" : "NO", virt_ok ? "YES" : "NO");
+                            if (phys_ok && virt_ok) {
+                                LOG_K("★★★ 页表翻译输入全部就绪（phys=0x%llx virt=0x%llx 差=0x%llx）",
+                                      (unsigned long long)gphys,
+                                      (unsigned long long)gvirt,
+                                      (unsigned long long)(gvirt - gphys));
+                            }
+                        } else {
+                            LOG_ERR("xpf 未返回 gPhysBase/gVirtBase，无法验证");
+                        }
                         xpf_bridge_stop();
                     } else {
                         LOG_ERR("xpf 解析失败（kernelcache 下载或加载问题）");
