@@ -422,11 +422,13 @@ int clearsword_run(void) {
         goto cleanup;
     }
 
-    if (!proc_probe_layout(self_proc, getpid())) {
-        LOG_ERR("proc 结构布局探测失败（p_pid / p_list 不可用）");
-        ret = -1;
-        goto cleanup;
-    }
+    /* 使用公开 offset 表里的 p_pid=0x60 / p_list.le_next=0x0，不再做危险的放射式探测 */
+    LOG_K("proc 布局: p_list=0x%llx p_pid=0x%llx p_ro=0x%llx ro_task=0x%llx task_map=0x%llx",
+          (unsigned long long)g_ctx.offsets.proc_p_list,
+          (unsigned long long)g_ctx.offsets.proc_p_pid,
+          (unsigned long long)g_ctx.offsets.proc_p_ro,
+          (unsigned long long)g_ctx.offsets.proc_ro_task,
+          (unsigned long long)g_ctx.offsets.task_map);
 
     /* ===== 找目标游戏进程（纯 socket KRW，不碰物理地址） ===== */
     {
