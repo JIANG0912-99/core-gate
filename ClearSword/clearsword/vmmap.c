@@ -17,9 +17,9 @@
 
 #define OFF_VM_MAP_HDR                  0x10ULL
 #define OFF_VM_MAP_HEADER_LINKS_NEXT    0x00ULL
-/* lara 的 off_vm_map_header_nentries 是 0（未赋值），实际 nentries 在 links 之后：
- *   struct vm_map_header { struct vm_map_links links; /* 0x00..0x1F */ int nentries; /* 0x20 */ }
- * 用 +0x20，并在读数不合理时回落到固定上限。 */
+/* nentries 位于 links 之后，即 header+0x20。
+ * lara 的 off_vm_map_header_nentries 写的是 0（实际未赋值），
+ * 这里用 0x20，读数不合理时回落到固定上限。 */
 #define OFF_VM_MAP_HEADER_NENTRIES      0x20ULL
 #define OFF_VM_MAP_ENTRY_LINKS_NEXT     0x00ULL
 #define OFF_VM_MAP_ENTRY_START          0x10ULL
