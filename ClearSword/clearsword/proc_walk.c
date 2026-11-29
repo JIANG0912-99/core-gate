@@ -10,9 +10,9 @@
 
 /* 探针扫描范围：proc 结构的前 0x900 字节足够覆盖 p_pid / p_comm / p_list */
 #define PROC_SCAN_SIZE 0x900
-/* 链表遍历上限，防止指针成环时死循环 */
+/* 链表遍历上限，防止指针成环时死循�?*/
 #define MAX_PROC_WALK 1024
-/* 合理的 pid 上界 */
+/* 合理�?pid 上界 */
 #define PID_SANE_MAX 0x30000
 
 static int g_pid_off = -1;    /* p_pid 偏移（探测得到） */
@@ -61,7 +61,7 @@ uint64_t proc_task(uint64_t proc) {
               (unsigned long long)proc_ro);
         return 0;
     }
-    uint64_t task = early_kread64(proc_ro + g_ctx.offsets.proc_ro_task);
+    uint64_t task = ds_xpaci(early_kread64(proc_ro + g_ctx.offsets.proc_ro_task));
     if (!is_kptr(task)) {
         LOG_K("proc_task: task 非法 (0x%llx)", (unsigned long long)task);
         return 0;
@@ -70,9 +70,7 @@ uint64_t proc_task(uint64_t proc) {
 }
 
 /*
- * 安全 dump：只读 self_proc 起始的已知有效区域（proc 结构头部一定映射），
- * 绝不放射式读未知地址 —— 读无效内核地址会直接 panic。
- */
+ * 安全 dump：只�?self_proc 起始的已知有效区域（proc 结构头部一定映射）�? * 绝不放射式读未知地址 —�?读无效内核地址会直�?panic�? */
 void proc_dump_header(uint64_t proc, uint32_t size) {
     if (!is_kptr(proc)) {
         LOG_K("proc_dump_header: 非法 proc");
@@ -84,14 +82,14 @@ void proc_dump_header(uint64_t proc, uint32_t size) {
     uint8_t buf[0x200];
     memset(buf, 0, sizeof(buf));
     if (!kread_length(proc, buf, size)) {
-        LOG_K("proc_dump_header: 读 proc 头部失败");
+        LOG_K("proc_dump_header: �?proc 头部失败");
         return;
     }
 
     LOG_K("=== proc 头部 dump  基址=0x%llx  长度=0x%x ===",
           (unsigned long long)proc, size);
 
-    /* 8 字节视图：直接能看出哪些是指针 */
+    /* 8 字节视图：直接能看出哪些是指�?*/
     for (uint32_t i = 0; i + 8 <= size; i += 8) {
         uint64_t v = 0;
         memcpy(&v, buf + i, 8);
@@ -106,9 +104,7 @@ void proc_dump_header(uint64_t proc, uint32_t size) {
 }
 
 /*
- * 探测 p_pid 偏移：在 proc 前 PROC_SCAN_SIZE 字节里找等于 self_pid 的 4 字节。
- * 只接受「解引用后仍在本 proc 内」的语义校验：p_pid 是 int，值必须匹配。
- */
+ * 探测 p_pid 偏移：在 proc �?PROC_SCAN_SIZE 字节里找等于 self_pid �?4 字节�? * 只接受「解引用后仍在本 proc 内」的语义校验：p_pid �?int，值必须匹配�? */
 bool proc_probe_layout(uint64_t self_proc, int self_pid) {
     if (!is_kptr(self_proc) || self_pid <= 0) {
         return false;
@@ -117,12 +113,12 @@ bool proc_probe_layout(uint64_t self_proc, int self_pid) {
     uint8_t buf[PROC_SCAN_SIZE];
     memset(buf, 0, sizeof(buf));
     if (!kread_length(self_proc, buf, sizeof(buf))) {
-        LOG_K("proc_probe_layout: 读 proc 失败");
+        LOG_K("proc_probe_layout: �?proc 失败");
         return false;
     }
     LOG_K("proc_probe_layout: self_proc=0x%llx self_pid=%d", (unsigned long long)self_proc, self_pid);
 
-    /* ① 找 p_pid */
+    /* �?�?p_pid */
     g_pid_off = -1;
     for (int off = 0; off + 4 <= PROC_SCAN_SIZE; off += 4) {
         int v = 0;
@@ -133,17 +129,13 @@ bool proc_probe_layout(uint64_t self_proc, int self_pid) {
         }
     }
     if (g_pid_off < 0) {
-        LOG_K("proc_probe_layout: 未找到 p_pid（pid 不在前 0x%x 字节）", PROC_SCAN_SIZE);
+        LOG_K("proc_probe_layout: 未找�?p_pid（pid 不在�?0x%x 字节�?, PROC_SCAN_SIZE);
         return false;
     }
     LOG_K("proc_probe_layout: p_pid 偏移 = 0x%x", g_pid_off);
 
     /*
-     * 注意：这里【不做】p_list 的放射式验证读。
-     * 早期版本对每个候选指针做 early_kread(cand + off) 验证，
-     * 一旦候选是无效地址就会直接内核 panic。
-     * 链表偏移改为从 proc 头部 dump 里离线判定，再写死到 offsets。
-     */
+     * 注意：这里【不做】p_list 的放射式验证读�?     * 早期版本对每个候选指针做 early_kread(cand + off) 验证�?     * 一旦候选是无效地址就会直接内核 panic�?     * 链表偏移改为�?proc 头部 dump 里离线判定，再写死到 offsets�?     */
     g_offsets.proc_p_pid = (uint64_t)g_pid_off;
     return true;
 }
@@ -152,11 +144,11 @@ uint64_t proc_find_by_pid(int target_pid) {
     if (target_pid <= 0) {
         return 0;
     }
-    /* 优先用运行时探测到的偏移，否则回落到 offsets 表里的已知值 */
+    /* 优先用运行时探测到的偏移，否则回落到 offsets 表里的已知�?*/
     int pid_off = (g_pid_off >= 0) ? g_pid_off : (int)g_ctx.offsets.proc_p_pid;
     int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
     if (pid_off <= 0 || list_off < 0) {
-        LOG_K("proc_find_by_pid: 偏移不可用 pid_off=0x%x list_off=0x%x", pid_off, list_off);
+        LOG_K("proc_find_by_pid: 偏移不可�?pid_off=0x%x list_off=0x%x", pid_off, list_off);
         return 0;
     }
 
@@ -171,7 +163,7 @@ uint64_t proc_find_by_pid(int target_pid) {
         if (!KRW_ALIVE()) {
             return 0;
         }
-        /* 读 pid */
+        /* �?pid */
         uint64_t blk = cur + (uint64_t)(pid_off & ~0x1f);
         uint8_t tmp[EARLY_KRW_LENGTH];
         memset(tmp, 0, sizeof(tmp));
@@ -181,12 +173,12 @@ uint64_t proc_find_by_pid(int target_pid) {
         int pid = 0;
         memcpy(&pid, tmp + (pid_off & 0x1f), 4);
         if (pid == target_pid) {
-            LOG_K("proc_find_by_pid: 命中 pid=%d @ proc=0x%llx（走了 %d 步）",
+            LOG_K("proc_find_by_pid: 命中 pid=%d @ proc=0x%llx（走�?%d 步）",
                   pid, (unsigned long long)cur, i);
             return cur;
         }
 
-        /* 走下一个 */
+        /* 走下一�?*/
         uint64_t next = 0;
         if (!early_kread64_checked(cur + (uint64_t)list_off, &next)) {
             return 0;
@@ -196,15 +188,13 @@ uint64_t proc_find_by_pid(int target_pid) {
         }
         cur = next;
     }
-    LOG_K("proc_find_by_pid: 遍历结束未找到 pid=%d", target_pid);
+    LOG_K("proc_find_by_pid: 遍历结束未找�?pid=%d", target_pid);
     return 0;
 }
 
 /*
  * 不用 sysctl（沙盒会拒绝 KERN_PROC_ALL），
- * 直接遍历内核 proc 链表读 p_comm 做子串匹配。
- * p_comm 偏移默认 0x57d（iOS 18.x），长度 17 字节（MAXCOMLEN+1）。
- */
+ * 直接遍历内核 proc 链表�?p_comm 做子串匹配�? * p_comm 偏移默认 0x57d（iOS 18.x），长度 17 字节（MAXCOMLEN+1）�? */
 uint64_t proc_find_by_name(const char *needle) {
     if (!needle || !needle[0]) {
         return 0;
@@ -212,7 +202,7 @@ uint64_t proc_find_by_name(const char *needle) {
     int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
     int name_off = (int)g_ctx.offsets.proc_p_name;
     if (list_off < 0 || name_off <= 0) {
-        LOG_K("proc_find_by_name: 偏移不可用 list=0x%x name=0x%x", list_off, name_off);
+        LOG_K("proc_find_by_name: 偏移不可�?list=0x%x name=0x%x", list_off, name_off);
         return 0;
     }
 
@@ -221,7 +211,7 @@ uint64_t proc_find_by_name(const char *needle) {
         return 0;
     }
 
-    /* p_comm 可能跨 32 字节块，按对齐块读 0x60 字节再切片 */
+    /* p_comm 可能�?32 字节块，按对齐块�?0x60 字节再切�?*/
     const uint32_t base = (uint32_t)(name_off & ~0x1f);
     const uint32_t slice = (uint32_t)name_off - base;
     uint8_t blk[0x80];
@@ -232,12 +222,12 @@ uint64_t proc_find_by_name(const char *needle) {
             return 0;
         }
         if ((i % 50) == 0) {
-            LOG_K("proc_find_by_name: 扫描进度 %d/%d，当前 proc=0x%llx",
+            LOG_K("proc_find_by_name: 扫描进度 %d/%d，当�?proc=0x%llx",
                   i, MAX_PROC_WALK, (unsigned long long)cur);
         }
         memset(blk, 0, sizeof(blk));
         if (!kread_length(cur + base, blk, 0x40)) {
-            LOG_K("proc_find_by_name: 读 p_comm 失败 @ step %d", i);
+            LOG_K("proc_find_by_name: �?p_comm 失败 @ step %d", i);
             return 0;
         }
         char comm[18];
@@ -246,7 +236,7 @@ uint64_t proc_find_by_name(const char *needle) {
         comm[17] = '\0';
 
         if (comm[0] != '\0' && strstr(comm, needle) != NULL) {
-            LOG_K("proc_find_by_name: 命中 '%s' @ proc=0x%llx（走了 %d 步）",
+            LOG_K("proc_find_by_name: 命中 '%s' @ proc=0x%llx（走�?%d 步）",
                   comm, (unsigned long long)cur, i);
             return cur;
         }
@@ -260,7 +250,7 @@ uint64_t proc_find_by_name(const char *needle) {
         }
         cur = next;
     }
-    LOG_K("proc_find_by_name: 遍历结束未找到含 '%s' 的进程", needle);
+    LOG_K("proc_find_by_name: 遍历结束未找到含 '%s' 的进�?, needle);
     return 0;
 }
 
@@ -278,7 +268,7 @@ void proc_list_names(int limit) {
     const uint32_t slice = (uint32_t)name_off - base;
     uint8_t blk[0x80];
 
-    LOG_K("=== 内核进程名列表（前 %d 个）===", limit);
+    LOG_K("=== 内核进程名列表（�?%d 个）===", limit);
     uint64_t cur = self;
     for (int i = 0; i < MAX_PROC_WALK && i < limit; i++) {
         if (!KRW_ALIVE()) {
@@ -302,7 +292,7 @@ void proc_list_names(int limit) {
                 memcpy(&pid, pb + (pid_off & 0x1f), 4);
             }
         }
-        LOG_K("  [%02d] pid=%d comm=%s", i, pid, comm[0] ? comm : "(空)");
+        LOG_K("  [%02d] pid=%d comm=%s", i, pid, comm[0] ? comm : "(�?");
 
         uint64_t next = 0;
         if (!early_kread64_checked(cur + (uint64_t)list_off, &next)) {
@@ -346,7 +336,7 @@ int proc_pid_from_sysctl(const char *name_hint) {
     }
     free(buf);
     if (!found) {
-        LOG_K("sysctl 未找到匹配 '%s' 的进程", name_hint ? name_hint : "*");
+        LOG_K("sysctl 未找到匹�?'%s' 的进�?, name_hint ? name_hint : "*");
     }
     return found;
 }
@@ -387,7 +377,7 @@ void proc_dump(uint64_t proc) {
     uint64_t task = proc_task(proc);
     LOG_K("  task = 0x%llx", (unsigned long long)task);
     if (task) {
-        uint64_t map = early_kread64(task + g_ctx.offsets.task_map);
+        uint64_t map = ds_xpaci(early_kread64(task + g_ctx.offsets.task_map));
         LOG_K("  task->map = 0x%llx", (unsigned long long)map);
     }
     if (list_off >= 0) {
