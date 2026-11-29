@@ -26,6 +26,11 @@ static NSString *const kIPSWFullRestore =
 static char g_kc_path[PATH_MAX];
 
 static NSString *kc_documents_path(void) {
+    /* 优先用打进 IPA 的那份（bundle 内），没有才回落到 Documents */
+    NSString *bundled = [[NSBundle mainBundle] pathForResource:@"kernelcache" ofType:nil];
+    if (bundled.length > 0) {
+        return bundled;
+    }
     NSArray<NSString *> *dirs =
         NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = dirs.firstObject;
