@@ -78,7 +78,7 @@ int offsets_init(void) {
         g_offsets.thread_t_ro = 0x390;  // TODO: this changes a lot and with different devices
         g_offsets.thread_ro_proc = 0x18;
     } else if (OS_VERSION_AT_LEAST(18, 0)) {
-        g_offsets.inpcb_icmp6filt = DS_INPCB_ICMP6FILT_OFFSET;
+        g_offsets.inpcb_icmp6filt = 0x148;
         g_offsets.socket_so_count = 0x254;
         g_offsets.socket_so_background_thread = 0x2b0;
         /*
