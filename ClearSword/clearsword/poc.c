@@ -53,8 +53,13 @@ kern_return_t pe_init(void) {
 }
 
 kern_return_t pe_v1(void) {
-    // 0x1000 pages
-    uint64_t n_of_total_search_mapping_pages = 0x1000 * 0x10;
+    /*
+     * 原实现：0x1000 * 0x10 = 0x10000 页 = 1GB 搜索空间，8 个 mapping。
+     * 每个 mapping 都会 surface_mlock(128MB) 把物理页钉成 wired，
+     * 8 个累计 1GB —— 在 A16(6/8GB) 上会触发 jetsam / 内核内存压力重启。
+     * 实测第 1 个 mapping 就能命中 PCB，所以收敛到 1 个 mapping(128MB)。
+     */
+    uint64_t n_of_total_search_mapping_pages = 0x2000;
     // if (g_ctx.is_a18_devices) {
     //     n_of_total_search_mapping_pages = 0x10 * 0x10;
     // }
@@ -226,6 +231,12 @@ kern_return_t pe_v1(void) {
             // unless when we never find target, this would
             // help with memory pressure?
             // surface_munlock(search_mapping_address);
+            // 失败路径释放 IOSurface 引用，让系统有机会回收 wired 页，
+            // 避免多个 mapping 的 mlock 累积把整机内存压垮
+            if (!success) {
+                surface_munlock(search_mapping_address);
+            }
+
             kr = mach_port_deallocate(mach_task_self(), memory_object);
             if (kr != KERN_SUCCESS) {
                 free(read_buffer);
