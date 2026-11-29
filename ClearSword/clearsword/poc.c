@@ -473,18 +473,38 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * 探测 itk_self：以已验证的 itk_space(0x318) 为锚点，
-                 * dump 0x2f0-0x340 这一段。只读，task 结构内必然已映射。
+                 * 验证 itk_self 候选：ipc_port->ip_kobject(+0x48) 应指回 task 本身。
+                 * 三个候选都是合法内核指针（已在上一版 dump 中确认），读取安全。
                  */
-                LOG_K("=== 探测 task->itk_self（dump 0x2f0-0x340，锚点 itk_space@0x318）===");
-                for (uint64_t off = 0x2f0; off <= 0x340; off += 8) {
-                    uint64_t raw = early_kread64(game_task + off);
-                    uint64_t dec = ds_xpaci(raw);
-                    const char *mark = (off == 0x318) ? "  <-- itk_space" : "";
-                    LOG_K("  task+0x%03llx: raw=0x%016llx dec=0x%016llx%s",
-                          (unsigned long long)off,
-                          (unsigned long long)raw,
-                          (unsigned long long)dec, mark);
+                LOG_K("=== 验证 itk_self 候选（port->ip_kobject@0x48 应 == task）===");
+                static const uint64_t cand_offs[] = {0x320, 0x328, 0x330};
+                uint64_t itk_self_found = 0;
+                uint64_t itk_self_off = 0;
+                for (int ci = 0; ci < 3; ci++) {
+                    uint64_t off = cand_offs[ci];
+                    uint64_t port = ds_xpaci(early_kread64(game_task + off));
+                    if (!port || (port >> 40) != 0xffffff) {
+                        LOG_K("  task+0x%03llx: port 非法 (0x%llx)",
+                              (unsigned long long)off, (unsigned long long)port);
+                        continue;
+                    }
+                    uint64_t kobj = ds_xpaci(early_kread64(port + 0x48));
+                    bool hit = (kobj == game_task);
+                    LOG_K("  task+0x%03llx: port=0x%llx kobject=0x%llx%s",
+                          (unsigned long long)off, (unsigned long long)port,
+                          (unsigned long long)kobj,
+                          hit ? "  <== itk_self 命中!" : "");
+                    if (hit && !itk_self_found) {
+                        itk_self_found = port;
+                        itk_self_off = off;
+                    }
+                }
+                if (itk_self_found) {
+                    LOG_K("itk_self 偏移确认: 0x%llx  port=0x%llx",
+                          (unsigned long long)itk_self_off,
+                          (unsigned long long)itk_self_found);
+                } else {
+                    LOG_ERR("三个候选都不是 itk_self，需要扩大 dump 范围");
                 }
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
