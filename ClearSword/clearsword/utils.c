@@ -8,14 +8,6 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
-// ============================================================
-// inpcb_icmp6filt offset 候选（改这一处即可做 A/B 对照）
-// 候选 A：ClearSword / wh1te4ever 主张 —— 默认启用
-#define DS_INPCB_ICMP6FILT_OFFSET 0x148
-// 候选 B：KevinLevin 版主张 —— 备选，先注释掉
-// #define DS_INPCB_ICMP6FILT_OFFSET 0x138
-// ============================================================
-
 void* reverse_memmem(const void* haystack, size_t haystack_len, const void* needle, size_t needle_len) {
     if (needle_len == 0) return (void*)haystack;
 
@@ -70,7 +62,6 @@ int offsets_init(void) {
 
     sscanf(version, "%d.%d", &g_offsets.ios_major_version, &g_offsets.ios_minor_version);
     LOG("Running on iOS %s", version);
-    LOG("inpcb_icmp6filt candidate = %#x", DS_INPCB_ICMP6FILT_OFFSET);
 
     // same for all
     g_offsets.inpcb_inp_socket = 0x40;
@@ -90,8 +81,23 @@ int offsets_init(void) {
         g_offsets.inpcb_icmp6filt = DS_INPCB_ICMP6FILT_OFFSET;
         g_offsets.socket_so_count = 0x254;
         g_offsets.socket_so_background_thread = 0x2b0;
-        g_offsets.thread_t_ro = 0x378;  // TODO: this changes with 18.1, 18.4, 18.6 and different devices
+        /*
+         * thread->t_tro 随 iOS 18 小版本 + CPU 家族变化（公开 offset 表）：
+         *   iOS 18.0/18.1 基础 0x378，A15+ 为 0x390
+         *   iOS 18.4  A15+ 为 0x390（18.5 沿用这一档）
+         *   iOS 18.6  A15+ 为 0x398
+         * ClearSword 原本硬编码 0x378（非 A15+ 的基础值），
+         * 在 iPhone 15(A16) 上会取到错误的 thread_ro，
+         * 进而让 self_proc 变成垃圾指针、p_ro 读出 0。
+         */
+        g_offsets.thread_t_ro = 0x390;
         g_offsets.thread_ro_proc = 0x18;
+        g_offsets.proc_p_ro = 0x18;
+        g_offsets.proc_ro_task = 0x8;
+        g_offsets.task_map = 0x28;
+        g_offsets.proc_p_list = 0x0;
+        g_offsets.proc_p_pid = 0x60;
+        g_offsets.proc_p_name = 0x57d;
     } else if (OS_VERSION_AT_LEAST(17, 4)) {
         g_offsets.inpcb_icmp6filt = 0x148;
         g_offsets.socket_so_count = 0x254;
