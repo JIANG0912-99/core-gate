@@ -152,8 +152,11 @@ uint64_t proc_find_by_pid(int target_pid) {
     if (target_pid <= 0) {
         return 0;
     }
-    if (g_pid_off < 0 || g_list_off < 0) {
-        LOG_K("proc_find_by_pid: 布局未探测，先调用 proc_probe_layout");
+    /* 优先用运行时探测到的偏移，否则回落到 offsets 表里的已知值 */
+    int pid_off = (g_pid_off >= 0) ? g_pid_off : (int)g_ctx.offsets.proc_p_pid;
+    int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
+    if (pid_off <= 0 || list_off < 0) {
+        LOG_K("proc_find_by_pid: 偏移不可用 pid_off=0x%x list_off=0x%x", pid_off, list_off);
         return 0;
     }
 
@@ -169,14 +172,14 @@ uint64_t proc_find_by_pid(int target_pid) {
             return 0;
         }
         /* 读 pid */
-        uint64_t blk = cur + (g_pid_off & ~0x1fULL);
+        uint64_t blk = cur + (uint64_t)(pid_off & ~0x1f);
         uint8_t tmp[EARLY_KRW_LENGTH];
         memset(tmp, 0, sizeof(tmp));
         if (!early_kread_checked(blk, tmp, sizeof(tmp))) {
             return 0;
         }
         int pid = 0;
-        memcpy(&pid, tmp + (g_pid_off & 0x1f), 4);
+        memcpy(&pid, tmp + (pid_off & 0x1f), 4);
         if (pid == target_pid) {
             LOG_K("proc_find_by_pid: 命中 pid=%d @ proc=0x%llx（走了 %d 步）",
                   pid, (unsigned long long)cur, i);
@@ -185,7 +188,7 @@ uint64_t proc_find_by_pid(int target_pid) {
 
         /* 走下一个 */
         uint64_t next = 0;
-        if (!early_kread64_checked(cur + g_list_off, &next)) {
+        if (!early_kread64_checked(cur + (uint64_t)list_off, &next)) {
             return 0;
         }
         if (!is_kptr(next) || next == cur || next == self) {
@@ -252,15 +255,18 @@ void proc_dump(uint64_t proc) {
         LOG_K("proc_dump: 非法 proc");
         return;
     }
+    int pid_off = (g_pid_off >= 0) ? g_pid_off : (int)g_ctx.offsets.proc_p_pid;
+    int list_off = (g_list_off >= 0) ? g_list_off : (int)g_ctx.offsets.proc_p_list;
+
     LOG_K("proc_dump @ 0x%llx", (unsigned long long)proc);
-    if (g_pid_off >= 0) {
+    if (pid_off > 0) {
         int pid = 0;
-        uint64_t blk = proc + (g_pid_off & ~0x1fULL);
+        uint64_t blk = proc + (uint64_t)(pid_off & ~0x1f);
         uint8_t tmp[EARLY_KRW_LENGTH];
         memset(tmp, 0, sizeof(tmp));
         if (early_kread_checked(blk, tmp, sizeof(tmp))) {
-            memcpy(&pid, tmp + (g_pid_off & 0x1f), 4);
-            LOG_K("  p_pid (0x%x) = %d", g_pid_off, pid);
+            memcpy(&pid, tmp + (pid_off & 0x1f), 4);
+            LOG_K("  p_pid (0x%x) = %d", pid_off, pid);
         }
     }
     uint64_t task = proc_task(proc);
@@ -269,8 +275,8 @@ void proc_dump(uint64_t proc) {
         uint64_t map = early_kread64(task + g_ctx.offsets.task_map);
         LOG_K("  task->map = 0x%llx", (unsigned long long)map);
     }
-    if (g_list_off >= 0) {
-        uint64_t next = early_kread64(proc + g_list_off);
+    if (list_off >= 0) {
+        uint64_t next = early_kread64(proc + (uint64_t)list_off);
         LOG_K("  p_list.le_next = 0x%llx", (unsigned long long)next);
     }
 }
