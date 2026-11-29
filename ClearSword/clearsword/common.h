@@ -47,6 +47,22 @@ extern _Atomic int g_krw_last_errno;
     atomic_store_explicit(&g_krw_dead, 1, memory_order_release); \
 } while (0)
 
+/*
+ * arm64e 内核指针的 PAC 剥离。
+ * 未签名指针高 16 位是 0xFFFF / 0xFFFE；否则高 16 位是签名，需要还原。
+ * 例：0xf4efffdc03e1b880 → 0xffffffdc03e1b880
+ */
+static inline uint64_t ds_xpaci(uint64_t p) {
+    if (p == 0) {
+        return 0;
+    }
+    uint16_t top = (uint16_t)(p >> 48);
+    if (top == 0xFFFF || top == 0xFFFE) {
+        return p;
+    }
+    return (p & 0x0000FFFFFFFFFFFFULL) | 0xFFFF000000000000ULL;
+}
+
 typedef struct free_thread_shared {
     _Atomic uint64_t free_thread_start;
     _Atomic uint64_t free_target_sync;
