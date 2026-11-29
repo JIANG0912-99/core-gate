@@ -474,11 +474,30 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * itk_self 探测已放弃（0x300-0x400 内无命中）。
-                 * 改走动态扫描：ptov_table 运行时已被填充，
-                 * 用 KRW 扫 __DATA_CONST / __DATA 找 {phys,virt,size} 三元组。
+                 * 用 lara 的 libxpf（现成方案）解析 kernelcache 拿符号。
+                 * 不再自己扫内存 / 猜偏移。首次运行会下载 ~18MB kernelcache。
                  */
-                scan_ptov_all();
+                if (xpf_bridge_init()) {
+                    if (xpf_bridge_ensure_kernelcache() && xpf_bridge_start()) {
+                        xpf_bridge_dump_symbols();
+                        uint64_t ptov = xpf_bridge_resolve("kernelSymbol.ptov_table");
+                        uint64_t gphys = xpf_bridge_resolve("kernelSymbol.gPhysBase");
+                        uint64_t gvirt = xpf_bridge_resolve("kernelSymbol.gVirtBase");
+                        uint64_t gpsz = xpf_bridge_resolve("kernelSymbol.gPhysSize");
+                        uint64_t pmask = xpf_bridge_resolve("kernelConstant.pointer_mask");
+                        LOG_K("=== xpf 关键符号 ===");
+                        LOG_K("ptov_table    = 0x%llx", (unsigned long long)ptov);
+                        LOG_K("gPhysBase     = 0x%llx", (unsigned long long)gphys);
+                        LOG_K("gVirtBase     = 0x%llx", (unsigned long long)gvirt);
+                        LOG_K("gPhysSize     = 0x%llx", (unsigned long long)gpsz);
+                        LOG_K("pointer_mask  = 0x%llx", (unsigned long long)pmask);
+                        xpf_bridge_stop();
+                    } else {
+                        LOG_ERR("xpf 解析失败（kernelcache 下载或加载问题）");
+                    }
+                } else {
+                    LOG_ERR("xpf_bridge 初始化失败（dylib 是否在 IPA 里？）");
+                }
 
                 /* 汇总框 */
                 LOG_K("");
