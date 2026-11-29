@@ -20,6 +20,7 @@ cp clearsword_bin Payload/clearsword.app/clearsword
 cp clearsword/Info.plist Payload/clearsword.app/Info.plist
 cp clearsword/libxpf.dylib Payload/clearsword.app/libxpf.dylib
 cp clearsword/libgrabkernel2.dylib Payload/clearsword.app/libgrabkernel2.dylib
+cp clearsword/kernelcache Payload/clearsword.app/kernelcache
 zip -qr clearsword.ipa Payload/
 rm -rf Payload
 ls -la clearsword.ipa
