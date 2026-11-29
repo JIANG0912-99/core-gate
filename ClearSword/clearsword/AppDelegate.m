@@ -35,7 +35,9 @@ static void *ds_log_reader(void *arg) {
                 if ([[cur componentsSeparatedByString:@"\n"] count] > DS_LOG_MAX_LINES) {
                     tv.text = @"(log truncated)\n";
                 }
-                [tv scrollRangeToVisible:NSMakeRange(tv.text.length, 0)];
+                if (tv.text.length > 0) {
+                [tv scrollRangeToVisible:NSMakeRange(tv.text.length - 1, 1)];
+            }
             }
         });
     }
