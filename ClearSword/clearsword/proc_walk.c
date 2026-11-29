@@ -231,8 +231,13 @@ uint64_t proc_find_by_name(const char *needle) {
         if (!KRW_ALIVE()) {
             return 0;
         }
+        if ((i % 50) == 0) {
+            LOG_K("proc_find_by_name: 扫描进度 %d/%d，当前 proc=0x%llx",
+                  i, MAX_PROC_WALK, (unsigned long long)cur);
+        }
         memset(blk, 0, sizeof(blk));
-        if (!kread_length(cur + base, blk, 0x60)) {
+        if (!kread_length(cur + base, blk, 0x40)) {
+            LOG_K("proc_find_by_name: 读 p_comm 失败 @ step %d", i);
             return 0;
         }
         char comm[18];
