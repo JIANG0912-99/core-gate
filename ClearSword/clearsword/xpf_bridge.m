@@ -15,6 +15,13 @@ static void (*fn_print)(void) = NULL;
 static const char *(*fn_err)(void) = NULL;
 static void (*fn_stop)(void) = NULL;
 static bool (*fn_grab)(NSString *) = NULL;
+static bool (*fn_download)(NSString *, bool, NSString *) = NULL;
+
+/* A16 / iPhone15,4 / iOS 18.5 (22F76) 的 fullrestore IPSW
+ * 这个 CDN 支持 HTTP Range（OTA 那个不支持，libgrabkernel2 默认走 OTA）。 */
+static NSString *const kIPSWFullRestore =
+    @"https://updates.cdn-apple.com/2025SpringFCS/fullrestores/082-46337/"
+    @"1BCE5E2A-FB8B-4BEF-89F0-4DC7E367061E/iPhone15,4_18.5_22F76_Restore.ipsw";
 
 static char g_kc_path[PATH_MAX];
 
@@ -50,11 +57,12 @@ bool xpf_bridge_init(void) {
     fn_stop = (void (*)(void))dlsym(g_h_xpf, "xpf_stop");
     if (g_h_grab) {
         fn_grab = (bool (*)(NSString *))dlsym(g_h_grab, "grab_kernelcache");
+        fn_download = (bool (*)(NSString *, bool, NSString *))dlsym(g_h_grab, "download_kernelcache");
     }
 
-    LOG_K("xpf_bridge: start=%p resolve=%p print=%p err=%p grab=%p",
+    LOG_K("xpf_bridge: start=%p resolve=%p print=%p err=%p grab=%p download=%p",
           (void *)fn_start, (void *)fn_resolve, (void *)fn_print,
-          (void *)fn_err, (void *)fn_grab);
+          (void *)fn_err, (void *)fn_grab, (void *)fn_download);
 
     if (!fn_start || !fn_resolve) {
         LOG_ERR("xpf_bridge: 关键符号缺失，无法使用");
@@ -83,16 +91,25 @@ bool xpf_bridge_ensure_kernelcache(void) {
         [fm removeItemAtPath:path error:nil];
     }
 
-    if (!fn_grab) {
-        LOG_ERR("xpf_bridge: 没有 grab_kernelcache，无法下载");
+    if (!fn_grab && !fn_download) {
+        LOG_ERR("xpf_bridge: 没有下载函数，无法获取 kernelcache");
         return false;
     }
 
-    LOG_K("xpf_bridge: 开始下载 kernelcache（约 18MB，需要网络，请等待）");
-    BOOL ok = fn_grab(path);
-    LOG_K("xpf_bridge: grab_kernelcache 返回 %d", (int)ok);
+    BOOL ok = NO;
+    /* 优先用 fullrestore URL（支持 HTTP Range） */
+    if (fn_download) {
+        LOG_K("xpf_bridge: 用 fullrestore URL 下载（支持 Range，约 18MB）");
+        ok = fn_download(kIPSWFullRestore, false, path);
+        LOG_K("xpf_bridge: download_kernelcache 返回 %d", (int)ok);
+    }
+    if (!ok && fn_grab) {
+        LOG_K("xpf_bridge: 回退到 grab_kernelcache（自动识别设备）");
+        ok = fn_grab(path);
+        LOG_K("xpf_bridge: grab_kernelcache 返回 %d", (int)ok);
+    }
     if (!ok) {
-        LOG_ERR("xpf_bridge: 下载失败");
+        LOG_ERR("xpf_bridge: 两种下载方式都失败");
         return false;
     }
 
