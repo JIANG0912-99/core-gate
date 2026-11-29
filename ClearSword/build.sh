@@ -8,9 +8,9 @@ xcrun --sdk iphoneos clang -arch arm64e \
   -miphoneos-version-min=17.0 -fobjc-arc -O2 \
   -I. \
   -framework Foundation -framework UIKit -framework IOSurface -framework IOKit \
-  -Wno-availability -Wno-deprecated-declarations -Wno-unused-variable \
+  -Wno-availability -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-function \
   main.m AppDelegate.m \
-  poc.c free_thread.c krw.c phys_oob.c socket.c surface.c utils.c kmem.c proc_walk.c \
+  poc.c free_thread.c krw.c phys_oob.c socket.c surface.c utils.c kmem.c proc_walk.c map_walk.c \
   -o ../clearsword_bin
 
 cd ..
