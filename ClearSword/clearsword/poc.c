@@ -473,41 +473,36 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * 验证 itk_self 候选：ipc_port->ip_kobject(+0x48) 应指回 task 本身。
-                 * 三个候选都是合法内核指针（已在上一版 dump 中确认），读取安全。
+                 * 扩大探测：0x300-0x400 内每个内核指针，验证其 +0x48 是否 == task。
+                 * task 结构内的指针指向内核对象，+0x48 通常已映射，风险可控。
                  */
-                LOG_K("=== 验证 itk_self 候选（port->ip_kobject@0x48 应 == task）===");
-                static const uint64_t cand_offs[] = {0x320, 0x328, 0x330};
-                uint64_t itk_self_found = 0;
-                uint64_t itk_self_off = 0;
-                for (int ci = 0; ci < 3; ci++) {
-                    uint64_t off = cand_offs[ci];
-                    uint64_t port = ds_xpaci(early_kread64(game_task + off));
-                    if (!port || (port >> 40) != 0xffffff) {
-                        LOG_K("  task+0x%03llx: port 非法 (0x%llx)",
-                              (unsigned long long)off, (unsigned long long)port);
+                LOG_K("=== 扩大探测 0x300-0x400（逐个验证 ip_kobject）===");
+                uint64_t found_port = 0;
+                uint64_t found_off = 0;
+                for (uint64_t off = 0x300; off <= 0x400; off += 8) {
+                    uint64_t v = ds_xpaci(early_kread64(game_task + off));
+                    if (!v || (v >> 40) != 0xffffff) {
                         continue;
                     }
-                    uint64_t kobj = ds_xpaci(early_kread64(port + 0x48));
+                    uint64_t kobj = ds_xpaci(early_kread64(v + 0x48));
                     bool hit = (kobj == game_task);
-                    LOG_K("  task+0x%03llx: port=0x%llx kobject=0x%llx%s",
-                          (unsigned long long)off, (unsigned long long)port,
-                          (unsigned long long)kobj,
-                          hit ? "  <== itk_self 命中!" : "");
-                    if (hit && !itk_self_found) {
-                        itk_self_found = port;
-                        itk_self_off = off;
+                    LOG_K("  task+0x%03llx: 0x%llx  kobj=0x%llx%s",
+                          (unsigned long long)off, (unsigned long long)v,
+                          (unsigned long long)kobj, hit ? "  <<< HIT" : "");
+                    if (hit && !found_port) {
+                        found_port = v;
+                        found_off = off;
                     }
                 }
-                if (itk_self_found) {
-                    LOG_K("itk_self 偏移确认: 0x%llx  port=0x%llx",
-                          (unsigned long long)itk_self_off,
-                          (unsigned long long)itk_self_found);
+                if (found_port) {
+                    LOG_K("itk_self 确认: offset=0x%llx port=0x%llx",
+                          (unsigned long long)found_off,
+                          (unsigned long long)found_port);
                 } else {
-                    LOG_ERR("三个候选都不是 itk_self，需要扩大 dump 范围");
+                    LOG_ERR("0x300-0x400 内仍未找到 itk_self");
                 }
 
-                /* 汇总框：方便一眼截图关键结果 */
+                /* 汇总框 */
                 LOG_K("");
                 LOG_K("########## 关键结果汇总 ##########");
                 LOG_K("kernel_base : 0x%llx", (unsigned long long)g_ctx.kernel_base);
@@ -515,8 +510,8 @@ int clearsword_run(void) {
                 LOG_K("game_task   : 0x%llx", (unsigned long long)g_ctx.target_task);
                 LOG_K("itk_space   : 0x%llx", (unsigned long long)itk);
                 LOG_K("itk_self    : 0x%llx  (offset 0x%llx)",
-                      (unsigned long long)itk_self_found,
-                      (unsigned long long)itk_self_off);
+                      (unsigned long long)found_port,
+                      (unsigned long long)found_off);
                 LOG_K("##################################");
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
