@@ -410,8 +410,9 @@ int clearsword_run(void) {
         goto cleanup;
     }
 
-    /* 安全诊断：只 dump proc 头部（该地址已验证映射），不做任何放射式探测读 */
-    proc_dump_header(self_proc, 0x100);
+    /* 安全诊断：只 dump 前 0x40（8 项，足够确认 p_ro），避免长输出淹没后续进度 */
+    proc_dump_header(self_proc, 0x40);
+    LOG_K("dump 完成，进入 proc_task 阶段");
 
     uint64_t self_task = proc_task(self_proc);
     LOG_K("self_task: %#llx", (unsigned long long)self_task);
