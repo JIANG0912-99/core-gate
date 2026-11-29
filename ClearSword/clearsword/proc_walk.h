@@ -23,6 +23,12 @@ bool proc_probe_layout(uint64_t self_proc, int self_pid);
 /* 按 pid 遍历 allproc 链表找 proc，找不到返回 0 */
 uint64_t proc_find_by_pid(int target_pid);
 
+/* 按 p_comm 子串遍历 proc 链表找进程（不依赖 sysctl，沙盒可用） */
+uint64_t proc_find_by_name(const char *needle);
+
+/* 打印前 N 个进程的 pid / comm（诊断用，找不到目标时看这个） */
+void proc_list_names(int limit);
+
 /* 从 sysctl 枚举进程表，返回目标进程 pid（找不到返回 0） */
 int proc_pid_from_sysctl(const char *name_hint);
 
