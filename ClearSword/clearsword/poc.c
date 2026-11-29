@@ -433,8 +433,24 @@ int clearsword_run(void) {
 
     /* ===== 找目标游戏进程：遍历内核 proc 链表（sysctl 在沙盒里会被拒） ===== */
     {
-        uint64_t game_proc = proc_find_by_name(GAME_PROC_HINT);
+        /* 多关键字兜底：和平精英国服/国际版、以及腾讯系命名 */
+        static const char *hints[] = {
+            "ShadowTrackerExtra", "ShadowTracker", "Shadow",
+            "PUBG", "tmgp", "tencent", "Tencent", "game"
+        };
+        const int hint_count = (int)(sizeof(hints) / sizeof(hints[0]));
+
+        uint64_t game_proc = 0;
+        const char *matched_hint = NULL;
+        for (int h = 0; h < hint_count && !game_proc; h++) {
+            game_proc = proc_find_by_name(hints[h]);
+            if (game_proc) {
+                matched_hint = hints[h];
+            }
+        }
+
         if (game_proc) {
+            LOG_K("匹配关键字: '%s'", matched_hint ? matched_hint : "?");
             g_ctx.target_proc = game_proc;
             uint64_t game_task = proc_task(game_proc);
             g_ctx.target_task = game_task;
@@ -448,9 +464,9 @@ int clearsword_run(void) {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
         } else {
-            LOG_ERR("内核链表里没找到含 '%s' 的进程（游戏没在跑？）", GAME_PROC_HINT);
+            LOG_ERR("内核链表里没找到游戏进程（游戏没在后台活着？）");
             /* 诊断：把进程名列表打出来，方便修正匹配关键字 */
-            proc_list_names(40);
+            proc_list_names(120);
         }
     }
 
