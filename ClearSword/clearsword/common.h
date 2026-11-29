@@ -82,6 +82,7 @@ typedef struct offsets {
     /* 新增：进程链表相关（默认值见 utils.c，可被运行时探测覆盖） */
     uint64_t proc_p_list;   /* LIST_ENTRY(proc) p_list，XNU 里通常在 0x00 */
     uint64_t proc_p_pid;    /* pid_t p_pid */
+    uint64_t proc_p_name;   /* char p_comm[] */
     uint64_t proc_p_task;   /* task_t p_task（或经 p_ro->task） */
 } offsets_t;
 extern offsets_t g_offsets;
