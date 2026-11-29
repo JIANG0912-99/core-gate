@@ -480,18 +480,38 @@ int clearsword_run(void) {
                  */
                 if (xpf_bridge_init()) {
                     if (xpf_bridge_ensure_kernelcache() && xpf_bridge_start()) {
-                        xpf_bridge_dump_symbols();
-                        uint64_t ptov = xpf_bridge_resolve("kernelSymbol.ptov_table");
-                        uint64_t gphys = xpf_bridge_resolve("kernelSymbol.gPhysBase");
-                        uint64_t gvirt = xpf_bridge_resolve("kernelSymbol.gVirtBase");
-                        uint64_t gpsz = xpf_bridge_resolve("kernelSymbol.gPhysSize");
-                        uint64_t pmask = xpf_bridge_resolve("kernelConstant.pointer_mask");
+                        /*
+                         * 不能调用 xpf_print_all_items()：
+                         * 它把所有 finder 全跑一遍，其中 xpf_find_pmap_enter_pv
+                         * 在本机 kernelcache 上返回 NULL，libxpf 未检查就解引用
+                         * NULL+0x48 → SIGSEGV（崩溃日志已确认）。
+                         * 只查真正需要的符号。
+                         */
+                        LOG_K("xpf: 逐符号查询（跳过 print_all_items）");
+                        static const char *names[] = {
+                            "kernelSymbol.ptov_table",
+                            "kernelSymbol.gPhysBase",
+                            "kernelSymbol.gVirtBase",
+                            "kernelSymbol.gPhysSize",
+                            "kernelConstant.pointer_mask",
+                            "kernelSymbol.allproc",
+                            "kernelSymbol.kernproc",
+                            "kernelSymbol.rootvnode",
+                        };
+                        const int n = (int)(sizeof(names) / sizeof(names[0]));
+                        uint64_t vals[8] = {0};
+                        for (int i = 0; i < n; i++) {
+                            vals[i] = xpf_bridge_resolve(names[i]);
+                        }
                         LOG_K("=== xpf 关键符号 ===");
-                        LOG_K("ptov_table    = 0x%llx", (unsigned long long)ptov);
-                        LOG_K("gPhysBase     = 0x%llx", (unsigned long long)gphys);
-                        LOG_K("gVirtBase     = 0x%llx", (unsigned long long)gvirt);
-                        LOG_K("gPhysSize     = 0x%llx", (unsigned long long)gpsz);
-                        LOG_K("pointer_mask  = 0x%llx", (unsigned long long)pmask);
+                        LOG_K("ptov_table    = 0x%llx", (unsigned long long)vals[0]);
+                        LOG_K("gPhysBase     = 0x%llx", (unsigned long long)vals[1]);
+                        LOG_K("gVirtBase     = 0x%llx", (unsigned long long)vals[2]);
+                        LOG_K("gPhysSize     = 0x%llx", (unsigned long long)vals[3]);
+                        LOG_K("pointer_mask  = 0x%llx", (unsigned long long)vals[4]);
+                        LOG_K("allproc       = 0x%llx", (unsigned long long)vals[5]);
+                        LOG_K("kernproc      = 0x%llx", (unsigned long long)vals[6]);
+                        LOG_K("rootvnode     = 0x%llx", (unsigned long long)vals[7]);
                         xpf_bridge_stop();
                     } else {
                         LOG_ERR("xpf 解析失败（kernelcache 下载或加载问题）");
