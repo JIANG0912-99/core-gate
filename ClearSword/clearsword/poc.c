@@ -12,6 +12,7 @@
 #include "krw.h"
 #include "phys_oob.h"
 #include "map_walk.h"
+#include "smr.h"
 #include "proc_walk.h"
 #include "socket.h"
 #include "surface.h"
@@ -461,8 +462,15 @@ int clearsword_run(void) {
                 uint64_t game_map = ds_xpaci(early_kread64(game_task + g_ctx.offsets.task_map));
                 LOG_K("game: task->map = %#llx", (unsigned long long)game_map);
                 proc_dump(game_proc);
-                /* vm_map entry 的 start/end 是虚拟地址，无需页表翻译即可读 */
-                map_walk(game_map);
+
+                /* 只读验证 SMR 解码：ipc_space 指针必须落在内核地址段 */
+                uint64_t itk = task_itk_space(game_task);
+                LOG_K("game: itk_space = 0x%llx", (unsigned long long)itk);
+                if (itk && (itk >> 40) == 0xffffff) {
+                    LOG_K("SMR decode OK (itk_space 是合法内核指针)");
+                } else {
+                    LOG_ERR("SMR decode 可疑: itk_space=0x%llx", (unsigned long long)itk);
+                }
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
