@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "surface.h"
@@ -168,8 +169,18 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
     pwrite(g_ctx.write_fd, buffer, size, 0x3f00 + offset);
 
     int write_map_fails = 0;
+    /* 看门狗：整个写原语最多 2 秒，超时返回错误而不是卡死 */
+    struct timespec wd_t0, wd_now;
+    clock_gettime(CLOCK_MONOTONIC, &wd_t0);
     for (uint64_t try_idx = 0; try_idx < 20; try_idx++) {
         if (!KRW_ALIVE()) {
+            return KERN_FAILURE;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &wd_now);
+        if ((wd_now.tv_sec - wd_t0.tv_sec) >= 2) {
+            LOG_ERR("physical_oob_write_mo: 看门狗超时 2s（try %llu/%d），放弃写入",
+                    (unsigned long long)try_idx, 20);
+            atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
             return KERN_FAILURE;
         }
         atomic_store_explicit(&g_ctx.shared->race_sync, 1, memory_order_seq_cst);
