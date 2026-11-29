@@ -15,6 +15,7 @@
 #include "smr.h"
 #include "scan_ptov.h"
 #include "xpf_bridge.h"
+#include "vmmap.h"
 #include "proc_walk.h"
 #include "socket.h"
 #include "surface.h"
@@ -473,6 +474,15 @@ int clearsword_run(void) {
                 } else {
                     LOG_ERR("SMR decode 可疑: itk_space=0x%llx", (unsigned long long)itk);
                 }
+
+                /*
+                 * ===== 移植自 lara/kexploit/TaskRop/vm.m：遍历游戏 vm_map =====
+                 * 只读操作（kread64 链表 + entry 区间），不写内核内存。
+                 * 目的：确认 vm_map 结构偏移（0x10 / 0x20 / entry+0x10）在本机成立。
+                 */
+                LOG_K("=== 游戏 vm_map 遍历（移植自 lara vm.m，只读）===");
+                int dumped = vm_map_dump(game_map, 20);
+                LOG_K("vm_map 遍历完成，打印 %d 个 entry", dumped);
 
                 /*
                  * 用 lara 的 libxpf（现成方案）解析 kernelcache 拿符号。
