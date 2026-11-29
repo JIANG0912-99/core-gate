@@ -13,6 +13,7 @@
 #include "phys_oob.h"
 #include "map_walk.h"
 #include "smr.h"
+#include "scan_ptov.h"
 #include "proc_walk.h"
 #include "socket.h"
 #include "surface.h"
@@ -473,34 +474,11 @@ int clearsword_run(void) {
                 }
 
                 /*
-                 * 扩大探测：0x300-0x400 内每个内核指针，验证其 +0x48 是否 == task。
-                 * task 结构内的指针指向内核对象，+0x48 通常已映射，风险可控。
+                 * itk_self 探测已放弃（0x300-0x400 内无命中）。
+                 * 改走动态扫描：ptov_table 运行时已被填充，
+                 * 用 KRW 扫 __DATA_CONST / __DATA 找 {phys,virt,size} 三元组。
                  */
-                LOG_K("=== 扩大探测 0x300-0x400（逐个验证 ip_kobject）===");
-                uint64_t found_port = 0;
-                uint64_t found_off = 0;
-                for (uint64_t off = 0x300; off <= 0x400; off += 8) {
-                    uint64_t v = ds_xpaci(early_kread64(game_task + off));
-                    if (!v || (v >> 40) != 0xffffff) {
-                        continue;
-                    }
-                    uint64_t kobj = ds_xpaci(early_kread64(v + 0x48));
-                    bool hit = (kobj == game_task);
-                    LOG_K("  task+0x%03llx: 0x%llx  kobj=0x%llx%s",
-                          (unsigned long long)off, (unsigned long long)v,
-                          (unsigned long long)kobj, hit ? "  <<< HIT" : "");
-                    if (hit && !found_port) {
-                        found_port = v;
-                        found_off = off;
-                    }
-                }
-                if (found_port) {
-                    LOG_K("itk_self 确认: offset=0x%llx port=0x%llx",
-                          (unsigned long long)found_off,
-                          (unsigned long long)found_port);
-                } else {
-                    LOG_ERR("0x300-0x400 内仍未找到 itk_self");
-                }
+                scan_ptov_all();
 
                 /* 汇总框 */
                 LOG_K("");
@@ -509,9 +487,7 @@ int clearsword_run(void) {
                 LOG_K("game_proc   : 0x%llx", (unsigned long long)g_ctx.target_proc);
                 LOG_K("game_task   : 0x%llx", (unsigned long long)g_ctx.target_task);
                 LOG_K("itk_space   : 0x%llx", (unsigned long long)itk);
-                LOG_K("itk_self    : 0x%llx  (offset 0x%llx)",
-                      (unsigned long long)found_port,
-                      (unsigned long long)found_off);
+                LOG_K("ptov_table  : 见上方「候选」日志");
                 LOG_K("##################################");
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
