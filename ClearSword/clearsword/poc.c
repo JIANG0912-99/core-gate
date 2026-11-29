@@ -471,6 +471,20 @@ int clearsword_run(void) {
                 } else {
                     LOG_ERR("SMR decode 可疑: itk_space=0x%llx", (unsigned long long)itk);
                 }
+
+                /*
+                 * 下一层：task->itk_self（task 自己的 ipc_port）。
+                 * 只读这一个值，不做任何解引用 —— 偏移若不对，
+                 * 继续读 port->kobject 会直接 panic。
+                 */
+                uint64_t itk_self = ds_xpaci(early_kread64(game_task + 0x310));
+                LOG_K("game: task+0x310 (itk_self?) = 0x%llx",
+                      (unsigned long long)itk_self);
+                if (itk_self && (itk_self >> 40) == 0xffffff) {
+                    LOG_K("itk_self 格式合法（下版再验 kobject 是否指回 task）");
+                } else {
+                    LOG_ERR("task+0x310 不像 ipc_port，偏移可能不对");
+                }
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
