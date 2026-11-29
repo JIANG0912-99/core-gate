@@ -11,6 +11,7 @@
 #include "kmem.h"
 #include "krw.h"
 #include "phys_oob.h"
+#include "map_walk.h"
 #include "proc_walk.h"
 #include "socket.h"
 #include "surface.h"
@@ -460,6 +461,8 @@ int clearsword_run(void) {
                 uint64_t game_map = ds_xpaci(early_kread64(game_task + g_ctx.offsets.task_map));
                 LOG_K("game: task->map = %#llx", (unsigned long long)game_map);
                 proc_dump(game_proc);
+                /* vm_map entry 的 start/end 是虚拟地址，无需页表翻译即可读 */
+                map_walk(game_map);
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
