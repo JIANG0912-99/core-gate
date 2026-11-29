@@ -10,7 +10,8 @@ xcrun --sdk iphoneos clang -arch arm64e \
   -framework Foundation -framework UIKit -framework IOSurface -framework IOKit \
   -Wno-availability -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-function \
   main.m AppDelegate.m \
-  poc.c free_thread.c krw.c phys_oob.c socket.c surface.c utils.c kmem.c proc_walk.c map_walk.c \
+  poc.c free_thread.c krw.c phys_oob.c socket.c surface.c utils.c kmem.c \
+  proc_walk.c smr.c \
   -o ../clearsword_bin
 
 cd ..
