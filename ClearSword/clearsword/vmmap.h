@@ -89,7 +89,8 @@ typedef struct vmentry_info {
 typedef struct vmobj {
     uint64_t vmAddress;      /* 目标用户态地址 */
     uint64_t address;        /* 解包出来的 vm_object 内核地址 */
-    uint64_t objectOffset;   /* 目标 entry 的起点在其 vm_object 内的字节偏移 */
+    uint64_t objectOffset;   /* 目标 entry 的起点在其 vm_object 内的字节偏移（<<12 旧算法） */
+    uint64_t rawOffset;      /* vme_offset 原始值，按校准后的 shift 换算才准 */
     uint64_t entryOffset;    /* 目标地址在 vm_object 内的字节偏移（mach_vm_map 用） */
     uint64_t entryAddr;      /* 命中的 vm_map_entry */
     uint64_t entryStart;
