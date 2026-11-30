@@ -11,16 +11,21 @@
 #include <sys/syslimits.h>
 #include <sys/uio.h>
 
-#define LOG(fmt, ...) fprintf(stderr, "[i] " fmt "\n", ##__VA_ARGS__)
-#define LOG_ERR(fmt, ...) fprintf(stderr, "[err] " fmt "\n", ##__VA_ARGS__)
+/* 同时写 stderr 和 /Documents/ClearSword_run.log，屏幕看不全时直接取文件 */
+void ds_log_emit(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ds_log_open_file(void);
+const char *ds_log_path(void);
+
+#define LOG(fmt, ...) ds_log_emit("[i] ", fmt, ##__VA_ARGS__)
+#define LOG_ERR(fmt, ...) ds_log_emit("[err] ", fmt, ##__VA_ARGS__)
 // 新前缀，与本项目历史输出区分
-#define LOG_K(fmt, ...) fprintf(stderr, "[krw] " fmt "\n", ##__VA_ARGS__)
+#define LOG_K(fmt, ...) ds_log_emit("[krw] ", fmt, ##__VA_ARGS__)
 
 #define DEBUG 1
 #ifdef DEBUG
-#define LOG_DEBUG(fmt, ...) fprintf(stderr, "[debug] " fmt "\n", ##__VA_ARGS__)
+#define LOG_DEBUG(fmt, ...) ds_log_emit("[debug] ", fmt, ##__VA_ARGS__)
 #else
-#define LOG_DEBUG(fmt, ...)
+#define LOG_DEBUG(fmt, ...) do { } while (0)
 #endif
 
 #define TARGET_FILE_SIZE 0x8000
