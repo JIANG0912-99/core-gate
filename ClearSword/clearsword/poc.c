@@ -401,6 +401,64 @@ static bool clearsword_macho_check(uint64_t addr, const char *tag) {
     return ok;
 }
 
+/*
+ * BUILD 35：在 __common/__bss 里找 GWorld 加密块。
+ * blob+0x80 起是 64 个 dword 索引（游戏写进去的），必须都 < 0x200 且互不相同；
+ * 按索引从 blob 里取字节拼成 8 字节，应该是合法的游戏堆指针。
+ */
+static uint64_t scan_gworld_blob(const uint8_t *buf, uint64_t len, uint64_t base,
+                                 uint64_t *out_blob, uint64_t *out_slot) {
+    if (!buf || len < 0x200) {
+        return 0;
+    }
+    uint64_t hits = 0;
+    for (uint64_t i = 0; i + 0x200 <= len; i += 8) {
+        const uint32_t *tab = (const uint32_t *)(buf + i + 0x80);
+        uint8_t seen[64];
+        memset(seen, 0, sizeof(seen));
+        int distinct = 0;
+        bool ok = true;
+        for (int k = 0; k < 64; k++) {
+            uint32_t v = tab[k];
+            if (v >= 0x200) {
+                ok = false;
+                break;
+            }
+            uint32_t byte = v >> 3;
+            uint8_t bit = (uint8_t)(1u << (v & 7));
+            if (!(seen[byte] & bit)) {
+                seen[byte] |= bit;
+                distinct++;
+            }
+        }
+        if (!ok || distinct < 48) {
+            continue;
+        }
+
+        uint64_t v = 0;
+        for (int k = 0; k < 64; k++) {
+            v |= (uint64_t)buf[i + tab[k]] << (8 * k);
+        }
+        if (v < 0x100000000ULL || v >= 0x8000000000ULL || (v & 7) != 0) {
+            continue;
+        }
+        LOG_K("    blob 候选 @0x%llx -> slot=0x%llx", (unsigned long long)(base + i),
+              (unsigned long long)v);
+        if (hits == 0) {
+            if (out_blob) {
+                *out_blob = base + i;
+            }
+            if (out_slot) {
+                *out_slot = v;
+            }
+        }
+        if (++hits >= 4) {
+            break;
+        }
+    }
+    return hits;
+}
+
 static void clearsword_vm_stage(uint64_t game_map) {
     vm_kread_reset();
     g_vm_note = "执行中";
@@ -594,6 +652,78 @@ static void clearsword_vm_stage(uint64_t game_map) {
         }
     }
 
+    /* ---------- 阶段 H（BUILD 35）：任意偏移窗口 + GWorld 扫描 ---------- */
+    if (got) {
+        LOG_K("");
+        LOG_K("=== 阶段 H: 任意偏移窗口校准 + GWorld 扫描 ===");
+        uint64_t base = target->start;
+        LOG_K("  game base = 0x%llx  slide = 0x%llx",
+              (unsigned long long)base, (unsigned long long)(base - 0x100000000ULL));
+
+        if (!vm_calibrate_shift(game_map, base, 0x4000)) {
+            LOG_ERR("  vme_offset 校准失败，阶段 H 停止");
+        } else {
+            /* 两个偏移来自离线 Mach-O 段表：vmaddr - __TEXT vmaddr */
+            const uint64_t off_common = 0x111903800ULL - 0x100000000ULL;
+            const uint64_t sz_common = 0x487710ULL;
+            const uint64_t off_bss = 0x111D8AF80ULL - 0x100000000ULL;
+            const uint64_t sz_bss = 0xC25E98ULL;
+
+            uint64_t hits = 0;
+            uint64_t slot = 0;
+            uint64_t blob = 0;
+            for (int pass = 0; pass < 2 && hits == 0; pass++) {
+                uint64_t addr = base + (pass == 0 ? off_common : off_bss);
+                uint64_t size = (pass == 0 ? sz_common : sz_bss);
+                LOG_K("  扫描 %s：0x%llx + 0x%llx",
+                      pass == 0 ? "__common" : "__bss",
+                      (unsigned long long)addr, (unsigned long long)size);
+                uint8_t *buf = (uint8_t *)malloc((size_t)size);
+                if (!buf) {
+                    LOG_ERR("  malloc 失败");
+                    break;
+                }
+                if (!vm_read_remote_at(game_map, addr, buf, size)) {
+                    LOG_ERR("  读取失败（跳过这段）");
+                    free(buf);
+                    continue;
+                }
+                hits = scan_gworld_blob(buf, size, addr, &blob, &slot);
+                free(buf);
+                LOG_K("  %s 扫完，命中 %llu",
+                      pass == 0 ? "__common" : "__bss", (unsigned long long)hits);
+            }
+
+            if (hits > 0) {
+                LOG_K("  → 找到候选，blob=0x%llx slot=0x%llx",
+                      (unsigned long long)blob, (unsigned long long)slot);
+                uint64_t uworld_ptr = 0;
+                if (vm_read_remote_at(game_map, slot, &uworld_ptr, sizeof(uworld_ptr))) {
+                    LOG_K("  slot[0x%llx] -> UWorld 指针槽 = 0x%llx",
+                          (unsigned long long)slot, (unsigned long long)uworld_ptr);
+                    if (uworld_ptr > 0x100000000ULL && uworld_ptr < 0x8000000000ULL) {
+                        uint64_t head[8];
+                        memset(head, 0, sizeof(head));
+                        if (vm_read_remote_at(game_map, uworld_ptr, head, sizeof(head))) {
+                            for (int i = 0; i < 8; i++) {
+                                LOG_K("  UWorld+0x%02x: %016llx", i * 8,
+                                      (unsigned long long)head[i]);
+                            }
+                            LOG_K("  UWorld+0x30 PersistentLevel = 0x%llx",
+                                  (unsigned long long)head[6]);
+                            LOG_K("  UWorld+0x38 NetDriver       = 0x%llx",
+                                  (unsigned long long)head[7]);
+                        }
+                    } else {
+                        LOG_ERR("  槽里的值不像堆指针");
+                    }
+                }
+            } else {
+                LOG_ERR("  没找到 GWorld 加密块（这一版可能没用这套混淆）");
+            }
+        }
+    }
+
     LOG_K("");
     LOG_K("=== 最终结论 ===");
     g_vm_note = got ? "成功" : "未成功";
@@ -612,7 +742,7 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 34 ################");
+    LOG_K("################ BUILD 35 ################");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
