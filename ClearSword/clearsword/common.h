@@ -61,11 +61,18 @@ static inline uint64_t ds_xpaci(uint64_t p) {
     if (p == 0) {
         return 0;
     }
-    uint16_t top = (uint16_t)(p >> 48);
-    if (top == 0xFFFF || top == 0xFFFE) {
-        return p;
-    }
-    return (p & 0x0000FFFFFFFFFFFFULL) | 0xFFFF000000000000ULL;
+    /*
+     * BUILD 32：iOS 18 / arm64e 的 VA 是 47 位（t1sz_boot = 0x11），
+     * 所以 PAC 签名占的是 bits 63..47，地址只有低 47 位。
+     *
+     * 旧写法（48 位 VA）：
+     *   (p & 0x0000FFFFFFFFFFFF) | 0xFFFF000000000000
+     * 会把签名里的 bit47 当成地址位保留下来，解出 0xffff7f... 这种非法指针
+     * （真机实测 task->map：raw 0x94ff7fdc075204f0 -> 旧公式 0xffff7fdc075204f0，
+     *   正确结果应该是 0xffffffdc075204f0）。proc/task 那些指针只是 bit47 恰好为 1
+     * 才碰巧算对，所以这个坑一直没暴露。
+     */
+    return (p & 0x00007FFFFFFFFFFFULL) | 0xFFFF800000000000ULL;
 }
 
 typedef struct free_thread_shared {
