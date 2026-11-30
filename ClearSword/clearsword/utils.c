@@ -1,12 +1,71 @@
 #include "utils.h"
 
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
+
+/* ============================================================
+ * 日志：stderr（屏幕）+ Documents/ClearSword_run.log（文件）
+ *   屏幕只显示最后 30 行，阶段 A~G 会被滚掉，所以必须落文件。
+ * ============================================================ */
+
+static FILE *g_log_fp = NULL;
+static char g_log_path[PATH_MAX];
+static size_t g_log_bytes = 0;
+
+#define DS_LOG_MAX_BYTES (4 * 1024 * 1024)
+
+const char *ds_log_path(void) {
+    return g_log_path;
+}
+
+void ds_log_open_file(void) {
+    if (g_log_fp) {
+        return;
+    }
+    const char *home = getenv("HOME");
+    if (!home) {
+        return;
+    }
+    snprintf(g_log_path, sizeof(g_log_path), "%s/Documents/ClearSword_run.log", home);
+    g_log_fp = fopen(g_log_path, "w");
+    g_log_bytes = 0;
+    if (!g_log_fp) {
+        g_log_path[0] = '\0';
+        return;
+    }
+    time_t now = time(NULL);
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+    localtime_r(&now, &tmv);
+    fprintf(g_log_fp, "==== ClearSword run %04d-%02d-%02d %02d:%02d:%02d ====\n",
+            tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+            tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    fflush(g_log_fp);
+}
+
+void ds_log_emit(const char *tag, const char *fmt, ...) {
+    char msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    fprintf(stderr, "%s%s\n", tag, msg);
+    if (g_log_fp && g_log_bytes < DS_LOG_MAX_BYTES) {
+        int n = fprintf(g_log_fp, "%s%s\n", tag, msg);
+        if (n > 0) {
+            g_log_bytes += (size_t)n;
+        }
+        fflush(g_log_fp);
+    }
+}
 
 void* reverse_memmem(const void* haystack, size_t haystack_len, const void* needle, size_t needle_len) {
     if (needle_len == 0) return (void*)haystack;
