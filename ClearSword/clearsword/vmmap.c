@@ -463,6 +463,7 @@ bool vm_getptr(uint64_t map, uint64_t address, vmobj_t *out) {
     out->ctxRaw = ctx;
     out->packedRaw = packed;
     out->address = obj;
+    out->rawOffset = raw_off;
     out->objectOffset = obj_off;
     out->entryOffset = (address - e.start) + obj_off;
     out->objectSane = vm_is_kptr_aligned(obj, 64) && obj <= VM_PP_MAX;
@@ -1104,7 +1105,8 @@ bool vm_map_window_at(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *
         return false;
     }
 
-    uint64_t objoff = o.objectOffset + (address - o.entryStart);
+    /* entry 自身的偏移按校准后的单位换算（raw<<shift），不能固定 <<12 */
+    uint64_t objoff = (o.rawOffset << g_vme_shift) + (address - o.entryStart);
     if (o.sizeUsable && objoff + mapsize > o.objectSizeWord) {
         LOG_ERR("vm_map_window_at: objoff 0x%llx + 0x%llx 超出 object size 0x%llx",
                 (unsigned long long)objoff, (unsigned long long)mapsize,
