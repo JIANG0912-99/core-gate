@@ -354,6 +354,12 @@ kern_return_t pe(void) {
 }
 
 int clearsword_run(void) {
+    /* 版本标记：一眼确认装的是哪个包 */
+    LOG_K("################ BUILD 27 ################");
+    LOG_K("# features: xpf symbols + vm_map header probe");
+    LOG_K("# expected: '=== vm_map header 探测（只读 2 个值）==='");
+    LOG_K("##########################################");
+
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     uint64_t start = mach_absolute_time();
