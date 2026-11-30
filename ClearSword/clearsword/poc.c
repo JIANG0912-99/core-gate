@@ -612,7 +612,7 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 33 ################");
+    LOG_K("################ BUILD 34 ################");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
@@ -620,6 +620,7 @@ int clearsword_run(void) {
     LOG_K("# new: 日志可长按全选复制（发给作者用）");
     LOG_K("# fix4: ds_xpaci 改成 47 位 VA（t1sz_boot=0x11），修 task->map 解成 0xffff7f... 的问题");
     LOG_K("# fix5: entry 读写窗口 0x38->0x30（vm_map_entry 只有 0x50，旧写法越界触发 zone panic）");
+    LOG_K("# fix6: OOB 期间暂停文件日志，恢复竞态时序（连续 3 次 OOB 写偏重启）");
     LOG_K("# fix1: vm_map links.next=+0x08（build27 读的 +0x00 是 prev，会走反并踩哨兵）");
     LOG_K("# fix2: nentries=+0x20");
     LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
@@ -634,7 +635,7 @@ int clearsword_run(void) {
     memset(&g_offsets, 0, sizeof(g_offsets));
     memset(&g_ctx, 0, sizeof(g_ctx));
     kwr_reset_fault();
-    g_ctx.oob_max_attempts = 1;
+    g_ctx.oob_max_attempts = 2;
     // 2 pages
     g_ctx.target_file_size = vm_page_size * 2;
     g_ctx.oob_offset = 0x100;
@@ -658,7 +659,16 @@ int clearsword_run(void) {
     }
     g_ctx.offsets = g_offsets;
 
+    /* OOB 是物理越界竞态：读页到写回之间不能多插 syscall，
+     * 否则读到的页和写回的页对不上 -> 写偏 -> panic。这里只关文件写盘，
+     * 屏幕（stderr）输出保持原样。 */
+    ds_log_file_set(0);
+    LOG_K("OOB 期间暂停日志写盘（保持竞态时序）");
+
     kern_return_t kr = pe();
+    ds_log_file_set(1);
+    LOG_K("OOB 结束，恢复日志写盘");
+
     if (kr != KERN_SUCCESS) {
         LOG_ERR("pe failed: %s (%d)", mach_error_string(kr), kr);
         ret = kr;
