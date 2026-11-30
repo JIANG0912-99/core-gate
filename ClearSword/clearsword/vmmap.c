@@ -22,6 +22,13 @@ extern kern_return_t mach_make_memory_entry_64(vm_map_t target_task,
  * ============================================================ */
 static int g_vm_reads = 0;
 
+/* vme_offset 的单位：4KB(12) 还是 16KB(14)，由 vm_calibrate_shift() 在真机自证 */
+static int g_vme_shift = 12;
+
+int vm_vme_shift(void) {
+    return g_vme_shift;
+}
+
 int vm_kread_count(void) {
     return g_vm_reads;
 }
@@ -602,7 +609,7 @@ static bool vm_entry_write_tail(uint64_t entry, const uint8_t *raw32) {
  * "zone bound checks ... overflows object ... of size 80" panic。
  */
 static bool vm_entry_write_object(uint64_t entry, uint32_t ctx, uint32_t packed,
-                                  uint64_t alias, uint64_t obj_off) {
+                                  uint64_t alias, uint64_t obj_off, uint8_t shift) {
     uint8_t b[EARLY_KRW_LENGTH];
     uint64_t old_union = 0;
     uint64_t old_off = 0;
@@ -611,7 +618,7 @@ static bool vm_entry_write_object(uint64_t entry, uint32_t ctx, uint32_t packed,
         return false;
     }
 
-    uint64_t raw = (obj_off >> 12) & VM_PP_MASK52;
+    uint64_t raw = (obj_off >> shift) & VM_PP_MASK52;
     uint64_t new_union = ((uint64_t)packed << 32) | (uint64_t)ctx;
     uint64_t new_off = (alias & 0xFFFULL) | (raw << 12);
 
@@ -797,7 +804,7 @@ bool vm_create_shmem_with_obj(vmobj_t *o, vmshmem_t *out) {
         uint64_t old_union = union_word;
         uint64_t old_off = off_word;
 
-        if (!vm_entry_write_object(ent, ctx, o->packedRaw, alias, o->objectOffset)) {
+        if (!vm_entry_write_object(ent, ctx, o->packedRaw, alias, o->objectOffset, (uint8_t)g_vme_shift)) {
             goto out_port;
         }
 
@@ -837,7 +844,8 @@ out_port:
  *   - 分配的那一页绝不释放，避免把借来的游戏页还回去
  * ============================================================ */
 
-static bool vm_hijack_self_window(vmobj_t *o, uint64_t size, vmshmem_t *out) {
+static bool vm_hijack_self_window_ex(vmobj_t *o, uint64_t objoff, uint8_t shift,
+                                     uint64_t size, vmshmem_t *out) {
     if (!o || !out || !o->objectVerified) {
         return false;
     }
@@ -861,11 +869,6 @@ static bool vm_hijack_self_window(vmobj_t *o, uint64_t size, vmshmem_t *out) {
         return false;
     }
 
-    /*
-     * 分配窗口。ANYWHERE 通常给高地址 → 新 entry 落在表尾，
-     * 下面用 vm_map_find_entry_back() 反向找，一般 1~5 步命中。
-     * 注意：这块内存在 hijack 完成之前绝不能被读写（会先占住 pmap 页）。
-     */
     mach_vm_address_t local = 0;
     kern_return_t kr = mach_vm_allocate(mach_task_self(), &local, (mach_vm_size_t)mapsize,
                                         VM_FLAGS_ANYWHERE);
@@ -910,32 +913,27 @@ static bool vm_hijack_self_window(vmobj_t *o, uint64_t size, vmshmem_t *out) {
         LOG_ERR("  自己的 entry 是 sub_map，放弃");
         return false;
     }
-    if (o->objectOffset != 0) {
-        /*
-         * vme_offset 的单位在 vm.m 里是「VME_OFFSET(raw) = raw << 12」，
-         * 但 iOS arm64 页大小是 16KB，<<12 与 <<14 哪个对还没在真机验证。
-         * 偏移非 0 时先不写，避免映射到 object 里错误的页。
-         */
-        LOG_ERR("  objectOffset=0x%llx 非 0（vme_offset 单位未验证），本版只处理偏移 0 的 entry",
-                (unsigned long long)o->objectOffset);
-        return false;
-    }
 
-    if (!vm_entry_write_object(e.entry, ctx, o->packedRaw, alias, o->objectOffset)) {
+    if (!vm_entry_write_object(e.entry, ctx, o->packedRaw, alias, objoff, shift)) {
         return false;
     }
 
     out->port = 0;
     out->remoteAddress = o->vmAddress;
-    out->localAddress = (uint64_t)local;   /* 直接从这个地址 memcpy */
+    out->localAddress = (uint64_t)local;
     out->localBuf = (uint64_t)local;
     out->mappedSize = mapsize;
     out->used = true;
     out->lara_path = false;
-    LOG_K("  hijack 完成，读点 = 0x%llx 长度 0x%llx（对应远端 0x%llx）",
+    LOG_K("  hijack 完成：objoff=0x%llx shift=%u 读点=0x%llx 长度=0x%llx（远端 0x%llx）",
+          (unsigned long long)objoff, (unsigned)shift,
           (unsigned long long)local, (unsigned long long)mapsize,
           (unsigned long long)o->vmAddress);
     return true;
+}
+
+static bool vm_hijack_self_window(vmobj_t *o, uint64_t size, vmshmem_t *out) {
+    return vm_hijack_self_window_ex(o, o ? o->objectOffset : 0, (uint8_t)g_vme_shift, size, out);
 }
 
 bool vm_hijack_self_page(vmobj_t *o, vmshmem_t *out) {
@@ -1071,6 +1069,164 @@ bool vm_map_window(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out
     LOG_K("  window: base=0x%llx size=0x%llx -> local=0x%llx (读点 0x%llx)",
           (unsigned long long)base, (unsigned long long)mapsize,
           (unsigned long long)w.localAddress, (unsigned long long)out->localAddress);
+    return true;
+}
+
+/*
+ * BUILD 35：任意偏移窗口。
+ * 与 vm_map_window 的区别：窗口不必从 entry 起点开始，objoff = entry 自身偏移 + (address - entry 起点)，
+ * 单位由 vm_calibrate_shift() 在真机自证（12 = 4KB，14 = 16KB）。
+ */
+bool vm_map_window_at(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out) {
+    if (!out || size == 0) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    uint64_t mapsize = vm_round_page(size);
+    if (mapsize == 0 || mapsize > VM_WINDOW_MAX) {
+        LOG_ERR("vm_map_window_at: 窗口 0x%llx 超过上限 0x%llx",
+                (unsigned long long)mapsize, (unsigned long long)VM_WINDOW_MAX);
+        return false;
+    }
+    if (g_vm_mapped + mapsize > VM_READ_BUDGET) {
+        LOG_ERR("vm_map_window_at: 到映射预算（已用 0x%llx / 上限 0x%llx）",
+                (unsigned long long)g_vm_mapped, (unsigned long long)VM_READ_BUDGET);
+        return false;
+    }
+
+    vmobj_t o;
+    memset(&o, 0, sizeof(o));
+    if (!vm_getptr(map, address, &o)) {
+        return false;
+    }
+    if (!vm_object_probe(&o)) {
+        return false;
+    }
+
+    uint64_t objoff = o.objectOffset + (address - o.entryStart);
+    if (o.sizeUsable && objoff + mapsize > o.objectSizeWord) {
+        LOG_ERR("vm_map_window_at: objoff 0x%llx + 0x%llx 超出 object size 0x%llx",
+                (unsigned long long)objoff, (unsigned long long)mapsize,
+                (unsigned long long)o.objectSizeWord);
+        return false;
+    }
+
+    if (!vm_object_ref_up(&o)) {
+        return false;
+    }
+    o.vmAddress = address;
+    if (!vm_hijack_self_window_ex(&o, objoff, (uint8_t)g_vme_shift, mapsize, out)) {
+        vm_object_ref_down(&o);
+        return false;
+    }
+    g_vm_mapped += mapsize;
+    out->remoteAddress = address;
+    LOG_K("  window_at: 0x%llx (0x%llx) objoff=0x%llx shift=%d -> local=0x%llx",
+          (unsigned long long)address, (unsigned long long)mapsize,
+          (unsigned long long)objoff, g_vme_shift,
+          (unsigned long long)out->localAddress);
+    return true;
+}
+
+/*
+ * 校准 vme_offset 的单位：
+ *   anchor  = 某个 entry 的起点（一定能从 offset 0 读到）
+ *   probe   = 相对 anchor 的偏移（默认 0x4000）
+ * 先按 offset 0 读一段当基准，再用 shift=12/14 各映射一次 probe 处，谁的内容对上用谁。
+ */
+bool vm_calibrate_shift(uint64_t map, uint64_t anchor, uint64_t probe_off) {
+    LOG_K("=== 校准 vme_offset 单位（anchor=0x%llx probe=+0x%llx）===",
+          (unsigned long long)anchor, (unsigned long long)probe_off);
+
+    vmshmem_t w0;
+    memset(&w0, 0, sizeof(w0));
+    if (!vm_map_window(map, anchor, probe_off + 0x20, &w0)) {
+        LOG_ERR("  基准窗口映射失败");
+        return false;
+    }
+    uint8_t known[0x20];
+    memset(known, 0, sizeof(known));
+    memcpy(known, (const void *)(w0.localAddress + probe_off), sizeof(known));
+    LOG_K("  基准 @0x%llx: %02x %02x %02x %02x %02x %02x %02x %02x ...",
+          (unsigned long long)(anchor + probe_off),
+          known[0], known[1], known[2], known[3], known[4], known[5], known[6], known[7]);
+
+    for (int s = 12; s <= 14; s += 2) {
+        vmobj_t o;
+        memset(&o, 0, sizeof(o));
+        if (!vm_getptr(map, anchor, &o)) {
+            return false;
+        }
+        if (!vm_object_probe(&o)) {
+            return false;
+        }
+        uint64_t objoff = o.objectOffset + probe_off;
+        if (o.sizeUsable && objoff + (uint64_t)vm_page_size > o.objectSizeWord) {
+            continue;
+        }
+        if (!vm_object_ref_up(&o)) {
+            continue;
+        }
+        o.vmAddress = anchor + probe_off;
+        vmshmem_t w;
+        memset(&w, 0, sizeof(w));
+        if (!vm_hijack_self_window_ex(&o, objoff, (uint8_t)s, (uint64_t)vm_page_size, &w)) {
+            vm_object_ref_down(&o);
+            continue;
+        }
+        g_vm_mapped += (uint64_t)vm_page_size;
+
+        uint8_t cand[0x20];
+        memset(cand, 0, sizeof(cand));
+        memcpy(cand, (const void *)w.localAddress, sizeof(cand));
+        bool same = (memcmp(cand, known, sizeof(known)) == 0);
+        LOG_K("  shift=%d -> %02x %02x %02x %02x ... %s",
+              s, cand[0], cand[1], cand[2], cand[3],
+              same ? "内容一致 ✅" : "内容不一致");
+        if (same) {
+            g_vme_shift = s;
+            LOG_K("  → 采用 shift=%d（%s）", s, s == 12 ? "4KB 单位" : "16KB 单位");
+            return true;
+        }
+    }
+    LOG_ERR("  两个 shift 都对不上，保持默认 shift=%d", g_vme_shift);
+    return false;
+}
+
+bool vm_read_remote_at(uint64_t map, uint64_t address, void *buf, uint64_t len) {
+    if (!buf || len == 0) {
+        return true;
+    }
+    uint64_t done = 0;
+    while (done < len) {
+        if (!KRW_ALIVE()) {
+            return false;
+        }
+        vmentry_info_t e;
+        memset(&e, 0, sizeof(e));
+        if (!vm_map_find_entry(map, address + done, &e)) {
+            LOG_ERR("vm_read_remote_at: 0x%llx 不在任何 entry 内",
+                    (unsigned long long)(address + done));
+            return false;
+        }
+        uint64_t chunk = e.end - (address + done);
+        if (chunk > len - done) {
+            chunk = len - done;
+        }
+        if (chunk > VM_SCAN_CHUNK) {
+            chunk = VM_SCAN_CHUNK;
+        }
+        vmshmem_t w;
+        memset(&w, 0, sizeof(w));
+        if (!vm_map_window_at(map, address + done, chunk, &w)) {
+            LOG_ERR("vm_read_remote_at: 窗口映射失败 @0x%llx",
+                    (unsigned long long)(address + done));
+            return false;
+        }
+        memcpy((uint8_t *)buf + done, (const void *)w.localAddress, (size_t)chunk);
+        done += chunk;
+    }
     return true;
 }
 
