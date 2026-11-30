@@ -612,12 +612,13 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 31 ################");
+    LOG_K("################ BUILD 32 ################");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
     LOG_K("# new: 全量日志落文件 Documents/ClearSword_run.log");
     LOG_K("# new: 日志可长按全选复制（发给作者用）");
+    LOG_K("# fix4: ds_xpaci 改成 47 位 VA（t1sz_boot=0x11），修 task->map 解成 0xffff7f... 的问题");
     LOG_K("# fix1: vm_map links.next=+0x08（build27 读的 +0x00 是 prev，会走反并踩哨兵）");
     LOG_K("# fix2: nentries=+0x20");
     LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
