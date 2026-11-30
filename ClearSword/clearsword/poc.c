@@ -370,6 +370,9 @@ kern_return_t pe(void) {
  *   阶段 F    映射并读取（写 entry；前置全部通过才执行）
  * ============================================================ */
 
+/* 本次 vm 阶段的结果，供最后一屏摘要打印（屏幕看不全时靠这行判断） */
+static const char *g_vm_note = "未执行";
+
 static bool clearsword_macho_check(uint64_t addr, const char *tag) {
     if (addr == 0) {
         return false;
@@ -400,12 +403,14 @@ static bool clearsword_macho_check(uint64_t addr, const char *tag) {
 
 static void clearsword_vm_stage(uint64_t game_map) {
     vm_kread_reset();
+    g_vm_note = "执行中";
 
     LOG_K("");
     LOG_K("=== 阶段 A: vm_map header 只读探测 ===");
     LOG_K("game_map = 0x%llx", (unsigned long long)game_map);
     if (!vm_is_kernel_ptr(game_map)) {
         LOG_ERR("game_map 不是内核指针，停止");
+        g_vm_note = "game_map 非法";
         return;
     }
 
@@ -415,6 +420,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
     LOG_K("阶段 A/B 完成：走过 %d 条 entry，累计内核读 %d 次", n, vm_kread_count());
     if (n <= 0) {
         LOG_ERR("连 header 都没读到，停止（未做任何解引用）");
+        g_vm_note = "header 读失败";
         return;
     }
 
@@ -440,6 +446,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
     }
     if (!target) {
         LOG_ERR("没有可用作目标的 entry（全是 __PAGEZERO？）");
+        g_vm_note = "无可用 entry";
         return;
     }
 
@@ -460,6 +467,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
                 (unsigned long long)pc.min, (unsigned long long)pc.max);
         LOG_ERR("  → 基址 0x%llx 对不上，不做任何 dereference",
                 (unsigned long long)VM_PP_BASE);
+        g_vm_note = "压缩基址自检失败";
         return;
     }
     LOG_K("  样本 %d 条，合法 %d 条，对象聚在 0x%llx - 0x%llx",
@@ -473,6 +481,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
     memset(&obj, 0, sizeof(obj));
     if (!vm_getptr(game_map, target->start, &obj)) {
         LOG_ERR("vmgetptr 失败，停止");
+        g_vm_note = "vmgetptr 失败";
         return;
     }
     /* 目标的 vm_object 必须落在阶段 C 观察到的对象簇里，否则大概率解包错了 */
@@ -483,6 +492,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
             LOG_ERR("  目标 object 0x%llx 不在对象簇 0x%llx - 0x%llx 内，停止",
                     (unsigned long long)obj.address,
                     (unsigned long long)pc.min, (unsigned long long)pc.max);
+            g_vm_note = "object 不在对象簇";
             return;
         }
         LOG_K("  目标 object 在对象簇内（0x%llx - 0x%llx）",
@@ -493,6 +503,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
     LOG_K("=== 阶段 E: vm_object 头校验（只读）===");
     if (!vm_object_probe(&obj)) {
         LOG_ERR("vm_object 头不可信，停在只读阶段");
+        g_vm_note = "object 头不可信";
         return;
     }
 
@@ -504,6 +515,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
     LOG_K("=== 阶段 F: 映射并读取（Mach-O 自检）===");
     if (!vm_map_remote_page(game_map, target->start, &shm)) {
         LOG_ERR("映射失败（entry 没被改动，或已回滚）");
+        g_vm_note = "映射失败";
         return;
     }
     LOG_K("  路径      = %s", shm.lara_path ? "lara named-entry + mach_vm_map"
@@ -584,6 +596,7 @@ static void clearsword_vm_stage(uint64_t game_map) {
 
     LOG_K("");
     LOG_K("=== 最终结论 ===");
+    g_vm_note = got ? "成功" : "未成功";
     LOG_K("  游戏用户态内存读取 = %s", got ? "成功" : "未成功");
     LOG_K("  本轮内核读 %d 次（预算上限 1000）", vm_kread_count());
     LOG_K("  累计窗口映射 0x%llx 字节（预算 0x%llx）",
@@ -596,16 +609,20 @@ static void clearsword_vm_stage(uint64_t game_map) {
 }
 
 int clearsword_run(void) {
+    ds_log_open_file();
+
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 29 ################");
+    LOG_K("################ BUILD 30 ################");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
+    LOG_K("# new: 全量日志落文件 Documents/ClearSword_run.log");
     LOG_K("# fix1: vm_map links.next=+0x08（build27 读的 +0x00 是 prev，会走反并踩哨兵）");
     LOG_K("# fix2: nentries=+0x20");
     LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
     LOG_K("# expected: '=== 最终结论 ===' 游戏用户态内存读取 = 成功 + 段表打印");
     LOG_K("##########################################");
+    LOG_K("日志文件: %s", ds_log_path());
 
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
@@ -857,6 +874,8 @@ int clearsword_run(void) {
                 LOG_K("game_task   : 0x%llx", (unsigned long long)g_ctx.target_task);
                 LOG_K("itk_space   : 0x%llx", (unsigned long long)itk);
                 LOG_K("ptov_table  : 见上方「候选」日志");
+                LOG_K("vm 阶段     : %s", g_vm_note);
+                LOG_K("日志文件    : %s", ds_log_path());
                 LOG_K("##################################");
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
