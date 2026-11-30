@@ -25,6 +25,12 @@ const char *ds_log_path(void) {
     return g_log_path;
 }
 
+static int g_log_file_on = 1;
+
+void ds_log_file_set(int on) {
+    g_log_file_on = on;
+}
+
 void ds_log_open_file(void) {
     if (g_log_fp) {
         return;
@@ -58,7 +64,7 @@ void ds_log_emit(const char *tag, const char *fmt, ...) {
     va_end(ap);
 
     fprintf(stderr, "%s%s\n", tag, msg);
-    if (g_log_fp && g_log_bytes < DS_LOG_MAX_BYTES) {
+    if (g_log_fp && g_log_file_on && g_log_bytes < DS_LOG_MAX_BYTES) {
         int n = fprintf(g_log_fp, "%s%s\n", tag, msg);
         if (n > 0) {
             g_log_bytes += (size_t)n;
