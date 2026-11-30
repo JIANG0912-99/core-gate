@@ -74,7 +74,8 @@
 #define VM_WALK_HARD_LIMIT                 1024
 #define VM_WINDOW_MAX                      (16ULL * 1024 * 1024)  /* 单次窗口映射上限 16MB */
 #define VM_READ_CHUNK                      (1ULL * 1024 * 1024)   /* vm_read_remote 每窗口 1MB */
-#define VM_READ_BUDGET                     (64ULL * 1024 * 1024)  /* 单次运行累计映射上限 64MB VA */
+#define VM_READ_BUDGET                     (128ULL * 1024 * 1024) /* 单次运行累计映射上限 128MB VA */
+#define VM_SCAN_CHUNK                      (8ULL * 1024 * 1024)   /* 扫描时单个窗口大小 */
 
 /* 一条 vm_map_entry 的只读快照 */
 typedef struct vmentry_info {
@@ -152,6 +153,12 @@ bool vm_map_remote_page(uint64_t map, uint64_t address, vmshmem_t *out);
 
 /* ---- 多页窗口：一次 hijack 拿到 [address, address+size) 的连续可读映射 ---- */
 bool vm_map_window(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out);
+
+/* ---- 任意偏移窗口（BUILD 35）：vme_offset 单位运行期校准 ---- */
+int  vm_vme_shift(void);
+bool vm_calibrate_shift(uint64_t map, uint64_t anchor, uint64_t probe_off);
+bool vm_map_window_at(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out);
+bool vm_read_remote_at(uint64_t map, uint64_t address, void *buf, uint64_t len);
 
 /* ---- 任意地址任意长度读（内部按 1MB 窗口切） ---- */
 bool vm_read_remote(uint64_t map, uint64_t address, void *buf, uint64_t len);
