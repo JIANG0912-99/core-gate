@@ -57,7 +57,7 @@ static void *ds_log_reader(void *arg) {
     gLogView.textColor = [UIColor greenColor];
     gLogView.font = [UIFont fontWithName:@"Menlo" size:10];
     gLogView.editable = NO;
-    gLogView.selectable = NO;
+    gLogView.selectable = YES;
     gLogView.scrollEnabled = YES;
     gLogView.alwaysBounceVertical = YES;
     gLogView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
