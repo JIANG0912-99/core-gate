@@ -14,6 +14,8 @@
 /* 同时写 stderr 和 /Documents/ClearSword_run.log，屏幕看不全时直接取文件 */
 void ds_log_emit(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void ds_log_open_file(void);
+/* OOB 竞态期间关掉文件写盘，恢复原有 syscall 时序 */
+void ds_log_file_set(int on);
 const char *ds_log_path(void);
 
 #define LOG(fmt, ...) ds_log_emit("[i] ", fmt, ##__VA_ARGS__)
