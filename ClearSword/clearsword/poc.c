@@ -353,11 +353,258 @@ kern_return_t pe(void) {
     return KERN_SUCCESS;
 }
 
+/* BUILD 28 的写路径开关：
+ *   1 = 阶段 A~E 全过之后执行映射（会写 3 个 8 字节）
+ *   0 = 只跑阶段 A~E（纯只读），用来反复确认真机上 vm_map/vmgetptr 稳定
+ * 想先跑一次只读版就把下面这行改成 0。 */
+#ifndef VM_BUILD28_ALLOW_WRITE
+#define VM_BUILD28_ALLOW_WRITE 1
+#endif
+
+/* ============================================================
+ * BUILD 28：lara vm.m 移植验证
+ *   阶段 A/B  vm_map header + 单步遍历（每步校验指针，1 次内核读/entry）
+ *   阶段 C    指针压缩基址自检（只解 32 位值，不 deref vm_object）
+ *   阶段 D    vmgetptr（只读）
+ *   阶段 E    vm_object 头校验（只读 size / ref_count）
+ *   阶段 F    映射并读取（写 entry；前置全部通过才执行）
+ * ============================================================ */
+
+static bool clearsword_macho_check(uint64_t addr, const char *tag) {
+    if (addr == 0) {
+        return false;
+    }
+    uint8_t b[0x20];
+    memset(b, 0, sizeof(b));
+    memcpy(b, (const void *)addr, sizeof(b));
+
+    uint32_t magic = 0, cputype = 0, cpusub = 0, filetype = 0, ncmds = 0;
+    memcpy(&magic, b + 0, 4);
+    memcpy(&cputype, b + 4, 4);
+    memcpy(&cpusub, b + 8, 4);
+    memcpy(&filetype, b + 12, 4);
+    memcpy(&ncmds, b + 16, 4);
+
+    LOG_K("  [%s] 0x%llx: magic=0x%08x cputype=0x%x cpusub=0x%x filetype=%u ncmds=%u",
+          tag, (unsigned long long)addr, magic, cputype, cpusub, filetype, ncmds);
+
+    bool ok = (magic == 0xFEEDFACF || magic == 0xCFFAEDFE);
+    if (ok) {
+        LOG_K("  ★ 读到 Mach-O 头（CPU_TYPE=0x%x, filetype=%u）—— 游戏用户态内存打通了",
+              cputype, filetype);
+    } else {
+        LOG_ERR("  [%s] 不是 Mach-O 头，数据不对", tag);
+    }
+    return ok;
+}
+
+static void clearsword_vm_stage(uint64_t game_map) {
+    vm_kread_reset();
+
+    LOG_K("");
+    LOG_K("=== 阶段 A: vm_map header 只读探测 ===");
+    LOG_K("game_map = 0x%llx", (unsigned long long)game_map);
+    if (!vm_is_kernel_ptr(game_map)) {
+        LOG_ERR("game_map 不是内核指针，停止");
+        return;
+    }
+
+    vmentry_info_t entries[32];
+    memset(entries, 0, sizeof(entries));
+    int n = vm_map_dump(game_map, entries, 32);
+    LOG_K("阶段 A/B 完成：走过 %d 条 entry，累计内核读 %d 次", n, vm_kread_count());
+    if (n <= 0) {
+        LOG_ERR("连 header 都没读到，停止（未做任何解引用）");
+        return;
+    }
+
+    /* 目标：主二进制 __TEXT（地址最低、且不是 __PAGEZERO 的那条） */
+    vmentry_info_t *target = NULL;
+    for (int i = 0; i < n && i < 32; i++) {
+        uint64_t s = entries[i].start;
+        uint64_t e = entries[i].end;
+        if (s >= 0x1000ULL && s < 0x200000000ULL && (e - s) >= (uint64_t)vm_page_size) {
+            target = &entries[i];
+            break;
+        }
+    }
+    if (!target) {
+        uint64_t best = 0;
+        for (int i = 0; i < n && i < 32; i++) {
+            uint64_t sz = entries[i].end - entries[i].start;
+            if (sz > best) {
+                best = sz;
+                target = &entries[i];
+            }
+        }
+    }
+    if (!target) {
+        LOG_ERR("没有可用作目标的 entry（全是 __PAGEZERO？）");
+        return;
+    }
+
+    LOG_K("");
+    LOG_K("=== 阶段 B: 选定目标 entry ===");
+    LOG_K("  目标区间 = 0x%llx - 0x%llx (size=0x%llx) entry=0x%llx",
+          (unsigned long long)target->start, (unsigned long long)target->end,
+          (unsigned long long)(target->end - target->start),
+          (unsigned long long)target->entry);
+
+    LOG_K("");
+    LOG_K("=== 阶段 C: 指针压缩基址自检（不 deref vm_object）===");
+    vm_packcheck_t pc;
+    memset(&pc, 0, sizeof(pc));
+    if (!vm_pack_selfcheck(entries, (n < 32) ? n : 32, &pc)) {
+        LOG_ERR("  自检未通过：样本 %d 条，合法 %d 条，对象区间 0x%llx - 0x%llx",
+                pc.samples, pc.sane,
+                (unsigned long long)pc.min, (unsigned long long)pc.max);
+        LOG_ERR("  → 基址 0x%llx 对不上，不做任何 dereference",
+                (unsigned long long)VM_PP_BASE);
+        return;
+    }
+    LOG_K("  样本 %d 条，合法 %d 条，对象聚在 0x%llx - 0x%llx",
+          pc.samples, pc.sane,
+          (unsigned long long)pc.min, (unsigned long long)pc.max);
+    LOG_K("  → 基址 0x%llx 通过", (unsigned long long)VM_PP_BASE);
+
+    LOG_K("");
+    LOG_K("=== 阶段 D: vmgetptr（只读）===");
+    vmobj_t obj;
+    memset(&obj, 0, sizeof(obj));
+    if (!vm_getptr(game_map, target->start, &obj)) {
+        LOG_ERR("vmgetptr 失败，停止");
+        return;
+    }
+    /* 目标的 vm_object 必须落在阶段 C 观察到的对象簇里，否则大概率解包错了 */
+    {
+        uint64_t lo = (pc.min > 0x4000000ULL) ? (pc.min - 0x4000000ULL) : 0;
+        uint64_t hi = pc.max + 0x4000000ULL;
+        if (obj.address < lo || obj.address > hi) {
+            LOG_ERR("  目标 object 0x%llx 不在对象簇 0x%llx - 0x%llx 内，停止",
+                    (unsigned long long)obj.address,
+                    (unsigned long long)pc.min, (unsigned long long)pc.max);
+            return;
+        }
+        LOG_K("  目标 object 在对象簇内（0x%llx - 0x%llx）",
+              (unsigned long long)pc.min, (unsigned long long)pc.max);
+    }
+
+    LOG_K("");
+    LOG_K("=== 阶段 E: vm_object 头校验（只读）===");
+    if (!vm_object_probe(&obj)) {
+        LOG_ERR("vm_object 头不可信，停在只读阶段");
+        return;
+    }
+
+    LOG_K("");
+    bool got = false;
+    vmshmem_t shm;
+    memset(&shm, 0, sizeof(shm));
+#if VM_BUILD28_ALLOW_WRITE
+    LOG_K("=== 阶段 F: 映射并读取（Mach-O 自检）===");
+    if (!vm_map_remote_page(game_map, target->start, &shm)) {
+        LOG_ERR("映射失败（entry 没被改动，或已回滚）");
+        return;
+    }
+    LOG_K("  路径      = %s", shm.lara_path ? "lara named-entry + mach_vm_map"
+                                             : "self entry hijack");
+    LOG_K("  远端地址  = 0x%llx", (unsigned long long)shm.remoteAddress);
+    LOG_K("  本地读点  = 0x%llx", (unsigned long long)shm.localAddress);
+    LOG_K("  本地缓冲  = 0x%llx", (unsigned long long)shm.localBuf);
+
+    got = clearsword_macho_check(shm.localAddress, "主读点");
+    if (!got && shm.localBuf && shm.localBuf != shm.localAddress) {
+        got = clearsword_macho_check(shm.localBuf, "备用读点");
+    }
+#else
+    LOG_K("=== 阶段 F: 已跳过（VM_BUILD28_ALLOW_WRITE=0，只读模式）===");
+#endif
+
+    /* ---------- 阶段 G（BUILD 29）：Mach-O 头 + 段表 ---------- */
+    if (got) {
+        LOG_K("");
+        LOG_K("=== 阶段 G: Mach-O 头 + 段表（多页读验证）===");
+        const uint8_t *mh = (const uint8_t *)shm.localAddress;
+        uint32_t magic = 0;
+        uint32_t ncmds = 0;
+        uint32_t sizeofcmds = 0;
+        memcpy(&magic, mh + 0x00, 4);
+        memcpy(&ncmds, mh + 0x10, 4);
+        memcpy(&sizeofcmds, mh + 0x14, 4);
+        LOG_K("  magic=0x%08x  ncmds=%u  sizeofcmds=0x%x",
+              magic, (unsigned)ncmds, (unsigned)sizeofcmds);
+
+        if (ncmds == 0 || ncmds > 4096 || sizeofcmds < 8 || sizeofcmds > 0x400000) {
+            LOG_ERR("  load command 数量/长度不合理，跳过段表");
+        } else {
+            uint8_t *lcs = (uint8_t *)malloc(sizeofcmds);
+            if (!lcs) {
+                LOG_ERR("  malloc(%u) 失败", (unsigned)sizeofcmds);
+            } else {
+                if (!vm_read_remote(game_map, target->start + 0x20, lcs, sizeofcmds)) {
+                    LOG_ERR("  vm_read_remote 读 load commands 失败");
+                } else {
+                    uint32_t off = 0;
+                    int segs = 0;
+                    for (uint32_t i = 0; i < ncmds && off + 8 <= sizeofcmds; i++) {
+                        uint32_t cmd = 0;
+                        uint32_t cmdsize = 0;
+                        memcpy(&cmd, lcs + off, 4);
+                        memcpy(&cmdsize, lcs + off + 4, 4);
+                        if (cmdsize < 8 || off + cmdsize > sizeofcmds) {
+                            LOG_ERR("  load command 越界 @%u，停止", (unsigned)off);
+                            break;
+                        }
+                        if (cmd == 0x19 && cmdsize >= 0x48) {   /* LC_SEGMENT_64 */
+                            char name[17];
+                            memset(name, 0, sizeof(name));
+                            memcpy(name, lcs + off + 0x08, 16);
+                            uint64_t vmaddr = 0;
+                            uint64_t vmsize = 0;
+                            uint64_t fileoff = 0;
+                            uint64_t filesize = 0;
+                            memcpy(&vmaddr, lcs + off + 0x18, 8);
+                            memcpy(&vmsize, lcs + off + 0x20, 8);
+                            memcpy(&fileoff, lcs + off + 0x28, 8);
+                            memcpy(&filesize, lcs + off + 0x30, 8);
+                            LOG_K("  [%02d] %-16s vmaddr=0x%09llx vmsize=0x%-9llx fileoff=0x%llx filesize=0x%llx",
+                                  segs++, name,
+                                  (unsigned long long)vmaddr, (unsigned long long)vmsize,
+                                  (unsigned long long)fileoff, (unsigned long long)filesize);
+                        }
+                        off += cmdsize;
+                    }
+                    LOG_K("  段表解析完成：%d 个 LC_SEGMENT_64，累计窗口映射 0x%llx 字节",
+                          segs, (unsigned long long)vm_mapped_bytes());
+                }
+                free(lcs);
+            }
+        }
+    }
+
+    LOG_K("");
+    LOG_K("=== 最终结论 ===");
+    LOG_K("  游戏用户态内存读取 = %s", got ? "成功" : "未成功");
+    LOG_K("  本轮内核读 %d 次（预算上限 1000）", vm_kread_count());
+    LOG_K("  累计窗口映射 0x%llx 字节（预算 0x%llx）",
+          (unsigned long long)vm_mapped_bytes(), (unsigned long long)VM_READ_BUDGET);
+    LOG_K("  object=0x%llx  objoff=0x%llx  entryoff=0x%llx  ref=%u",
+          (unsigned long long)obj.address,
+          (unsigned long long)obj.objectOffset,
+          (unsigned long long)obj.entryOffset,
+          (unsigned)obj.refCount);
+}
+
 int clearsword_run(void) {
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 27 ################");
-    LOG_K("# features: xpf symbols + vm_map header probe");
-    LOG_K("# expected: '=== vm_map header 探测（只读 2 个值）==='");
+    LOG_K("################ BUILD 29 ################");
+    LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
+    LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
+    LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
+    LOG_K("# fix1: vm_map links.next=+0x08（build27 读的 +0x00 是 prev，会走反并踩哨兵）");
+    LOG_K("# fix2: nentries=+0x20");
+    LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
+    LOG_K("# expected: '=== 最终结论 ===' 游戏用户态内存读取 = 成功 + 段表打印");
     LOG_K("##########################################");
 
     mach_timebase_info_data_t timebase;
@@ -481,35 +728,8 @@ int clearsword_run(void) {
                     LOG_ERR("SMR decode 可疑: itk_space=0x%llx", (unsigned long long)itk);
                 }
 
-                /*
-                 * ===== vm_map header 探测（极端保守：只读 2 个值）=====
-                 * 上版遍历链表时踩到无效指针导致重启。
-                 * 这里只读 header 的 links.next 和 nentries，不做任何解引用。
-                 * 偏移依据 lara offsets.m：off_vm_map_hdr=0x10，
-                 * vm_map_header.links.next @+0，nentries @+0x20。
-                 */
-                LOG_K("=== vm_map header 探测（只读 2 个值）===");
-                if (game_map && (game_map >> 40) == 0xffffff) {
-                    uint64_t hdr = game_map + 0x10;
-                    uint64_t first = early_kread64(hdr + 0x00);
-                    uint64_t nent_raw = early_kread64(hdr + 0x20);
-                    LOG_K("game_map = 0x%llx", (unsigned long long)game_map);
-                    LOG_K("  header      = 0x%llx", (unsigned long long)hdr);
-                    LOG_K("  links.next  = 0x%llx  (PAC剥离后 0x%llx)",
-                          (unsigned long long)first,
-                          (unsigned long long)ds_xpaci(first));
-                    LOG_K("  nentries    = 0x%llx (低32位 %u)",
-                          (unsigned long long)nent_raw,
-                          (unsigned)(nent_raw & 0xFFFFFFFFULL));
-                    uint64_t fe = ds_xpaci(first);
-                    if (fe && (fe >> 40) == 0xffffff) {
-                        LOG_K("  → first entry 格式合法，下次做单步遍历");
-                    } else {
-                        LOG_ERR("  → first entry 非法，vm_map 偏移可能不对");
-                    }
-                } else {
-                    LOG_ERR("game_map 不是内核指针，跳过");
-                }
+                /* BUILD 28：vm.m 移植（只读分级校验 → 全部通过才进写路径） */
+                clearsword_vm_stage(game_map);
 
                 /*
                  * 用 lara 的 libxpf（现成方案）解析 kernelcache 拿符号。
