@@ -40,8 +40,13 @@ static bool vm_kread20(uint64_t addr, void *buf) {
  * ============================================================ */
 
 bool vm_is_kernel_ptr(uint64_t v) {
-    /* 内核 pointer space：0xFFFFFFDC00000000..0xFFFFFFFFFFFFFFFF（lara VM_MIN_KERNEL_ADDRESS） */
-    return v >= VM_KERNEL_BASE_MIN;
+    /*
+     * 内核 pointer space 判据：高 24 位全 1（0xFFFFFF00_00000000..0xFFFFFFFF_FFFFFFFF）。
+     * 不能用 lara 的指针压缩基址 0xFFFFFFDC00000000 当下界 —— iOS 18.5 上
+     * task->map / itk_space 落在 0xffffff7f... 段，那样会被误判成非法。
+     * 压缩范围的检查在 vm_pack_selfcheck / VM_PP_MAX 里单独做。
+     */
+    return (v >> 40) == 0xFFFFFFULL;
 }
 
 bool vm_is_user_range(uint64_t start, uint64_t end) {
