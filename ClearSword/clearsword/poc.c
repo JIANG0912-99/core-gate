@@ -612,11 +612,12 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 30 ################");
+    LOG_K("################ BUILD 31 ################");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
     LOG_K("# new: 全量日志落文件 Documents/ClearSword_run.log");
+    LOG_K("# new: 日志可长按全选复制（发给作者用）");
     LOG_K("# fix1: vm_map links.next=+0x08（build27 读的 +0x00 是 prev，会走反并踩哨兵）");
     LOG_K("# fix2: nentries=+0x20");
     LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
@@ -733,7 +734,11 @@ int clearsword_run(void) {
                   (unsigned long long)game_proc, (unsigned long long)game_task);
             if (game_task) {
                 uint64_t game_map = ds_xpaci(early_kread64(game_task + g_ctx.offsets.task_map));
-                LOG_K("game: task->map = %#llx", (unsigned long long)game_map);
+                {
+                    uint64_t map_raw = early_kread64(game_task + g_ctx.offsets.task_map);
+                    LOG_K("game: task->map raw=0x%016llx xpaci=0x%016llx",
+                          (unsigned long long)map_raw, (unsigned long long)game_map);
+                }
                 proc_dump(game_proc);
 
                 /* 只读验证 SMR 解码：ipc_space 指针必须落在内核地址段 */
