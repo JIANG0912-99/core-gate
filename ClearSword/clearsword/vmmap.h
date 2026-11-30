@@ -46,6 +46,11 @@
 #define OFF_VM_ENTRY_OBJ_WORD              0x38ULL  /* ctx(4B) + 压缩对象指针(4B) */
 #define OFF_VM_ENTRY_OBJECT_DELTA          0x3CULL
 #define OFF_VM_ENTRY_OFFSET_WORD           0x40ULL  /* alias(12bit) + vme_offset(52bit) */
+/* vm_map_entry 对象总长 0x50（真机 panic: zone[VM map entries] size=80）。
+ * 所有对 0x38/0x40 的 32 字节读改写必须落在 0x30..0x50 这个窗口里，否则越界 panic。 */
+#define OFF_VM_ENTRY_TAIL                  0x30ULL
+#define ENTRY_TAIL_UNION                   0x08   /* 0x38: ctx + 压缩对象指针 */
+#define ENTRY_TAIL_OFFSET                  0x10   /* 0x40: alias + vme_offset */
 
 /* ---------- vm_object / vm_named_entry 偏移 ---------- */
 #define OFF_VM_OBJECT_SIZE                 0x18ULL
