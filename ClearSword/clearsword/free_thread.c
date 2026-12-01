@@ -8,7 +8,13 @@
 /* 连续失败多少次就宣告放弃物理 OOB */
 #define FREE_THREAD_FAIL_LIMIT 3
 /* 单次等待 go_sync 的上限（毫秒），避免主线程放弃后本线程还在空转 */
-#define FREE_THREAD_IDLE_LIMIT_MS 3000
+/*
+ * BUILD 44：3000 -> 60000。
+ * 主线程在跑 pe_v1 之前要喷 0x5800 个 socket（几秒），这段时间 race_sync 一直是 0，
+ * free 线程等 3 秒就自己退出了，后面的 OOB 全部白费（日志：race_sync 未归零）。
+ * 正常结束靠 give_up 信号，不靠这个超时。
+ */
+#define FREE_THREAD_IDLE_LIMIT_MS 60000
 
 static int64_t ds_now_ms(void) {
     struct timespec ts;
