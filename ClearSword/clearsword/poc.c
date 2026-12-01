@@ -64,7 +64,13 @@ kern_return_t pe_v1(void) {
      * 8 个累计 1GB —— 在 A16(6/8GB) 上会触发 jetsam / 内核内存压力重启。
      * 实测第 1 个 mapping 就能命中 PCB，所以收敛到 1 个 mapping(128MB)。
      */
-    uint64_t n_of_total_search_mapping_pages = 0x2000;
+    /*
+     * BUILD 47：0x2000 -> 0x4000 页（128MB -> 256MB，2 个 mapping）。
+     * 真机日志里频繁出现 "found freed PCB Page"：竞态给到的页里装的是旧 inpcb，
+     * 不在本次喷的 gencnt 范围内。搜索面翻倍能提高命中「我们自己那批 socket」的概率。
+     * 原版是 0x10000 页（1GB / 8 个 mapping），这里取中间值，兼顾内存压力。
+     */
+    uint64_t n_of_total_search_mapping_pages = 0x4000;
     // if (g_ctx.is_a18_devices) {
     //     n_of_total_search_mapping_pages = 0x10 * 0x10;
     // }
@@ -788,8 +794,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 46 ################");
-    LOG_K("# build: 46  strict-proc-match  hijack-restore  freethread=60s");
+    LOG_K("################ BUILD 47 ################");
+    LOG_K("# build: 47  search=256MB  strict-proc-match  hijack-restore");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
