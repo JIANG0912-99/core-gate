@@ -20,7 +20,6 @@
 #include "socket.h"
 #include "surface.h"
 #include "utils.h"
-#include <libproc.h>
 
 /* 目标游戏进程名关键字（sysctl 枚举时做子串匹配） */
 #ifndef GAME_PROC_HINT
@@ -494,6 +493,15 @@ static uint64_t scan_gworld_blob(const uint8_t *buf, uint64_t len, uint64_t base
     }
     return hits;
 }
+
+/*
+ * BUILD 45：这个 SDK 里没有 libproc.h，直接把要用的两个符号声明出来。
+ * 签名与 <libproc.h> 一致：
+ *   int proc_listallpids(void *buffer, int buffersize);
+ *   int proc_name(int pid, void *buffer, uint32_t buffersize);
+ */
+extern int proc_listallpids(void *buffer, int buffersize);
+extern int proc_name(int pid, void *buffer, uint32_t buffersize);
 
 /*
  * BUILD 45：开跑物理 OOB 之前，先用用户态接口确认游戏在跑。
