@@ -1139,10 +1139,6 @@ int clearsword_run(void) {
             } else {
                 LOG_ERR("找到目标 proc 但取不到 task");
             }
-        } else {
-            LOG_ERR("内核链表里没找到游戏进程（游戏没在后台活着？）");
-            /* 诊断：把进程名列表打出来，方便修正匹配关键字 */
-            proc_list_names(120);
         }
     }
 
