@@ -164,9 +164,17 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
     atomic_store_explicit(&g_ctx.shared->target_object_sync, mo, memory_order_seq_cst);
     atomic_store_explicit(&g_ctx.shared->target_object_offset_sync, mo_offset, memory_order_seq_cst);
 
+    /* BUILD 41 诊断：写原语期间强制开文件日志，定位崩溃点 */
+    ds_log_file_set(1);
+    LOG_K("W1 enter: mo=0x%x seek=0x%llx size=0x%llx offset=0x%llx pc=0x%llx",
+          (unsigned)mo, (unsigned long long)mo_offset,
+          (unsigned long long)size, (unsigned long long)offset,
+          (unsigned long long)g_ctx.pc_address);
+
     g_ctx.iov.iov_base = (void*)(g_ctx.pc_address + 0x3f00);
     g_ctx.iov.iov_len = offset + size;
     pwrite(g_ctx.write_fd, buffer, size, 0x3f00 + offset);
+    LOG_K("W2 pwrite 完成");
 
     int write_map_fails = 0;
     /* 看门狗：整个写原语最多 2 秒，超时返回错误而不是卡死 */
@@ -183,8 +191,10 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
             atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
             return KERN_FAILURE;
         }
+        LOG_K("W3 try %llu: 发 race_sync + preadv", (unsigned long long)try_idx);
         atomic_store_explicit(&g_ctx.shared->race_sync, 1, memory_order_seq_cst);
         preadv(g_ctx.write_fd, &g_ctx.iov, 1, 0x3f00);
+        LOG_K("W4 try %llu: preadv 返回", (unsigned long long)try_idx);
 
         int wait_spins = 0;
         while (atomic_load_explicit(&g_ctx.shared->race_sync, memory_order_seq_cst) == 1) {
@@ -217,8 +227,10 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
             continue;
         }
         write_map_fails = 0;
+        LOG_K("W5 try %llu: mach_vm_map 成功", (unsigned long long)try_idx);
     }
 
+    LOG_K("W6 写原语完成");
     atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
     return KERN_SUCCESS;
 }
