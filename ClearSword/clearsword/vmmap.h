@@ -157,6 +157,7 @@ bool vm_map_window(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out
 
 /* ---- 任意偏移窗口（BUILD 35）：vme_offset 单位运行期校准 ---- */
 int  vm_vme_shift(void);
+void vm_restore_hijacks(void);   /* BUILD 46：收尾把被改写的 entry tail 写回原值 */
 bool vm_calibrate_shift(uint64_t map, uint64_t anchor, uint64_t probe_off);
 bool vm_map_window_at(uint64_t map, uint64_t address, uint64_t size, vmshmem_t *out);
 bool vm_read_remote_at(uint64_t map, uint64_t address, void *buf, uint64_t len);
