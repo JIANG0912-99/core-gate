@@ -851,6 +851,46 @@ out_port:
  *   - 分配的那一页绝不释放，避免把借来的游戏页还回去
  * ============================================================ */
 
+/* ============================================================
+ * BUILD 46：记录被我们改写过 tail 的 entry，收尾时写回原值。
+ * 不还原的话，进程退出时内核拆除 vm_map 会带着这些「指向别人 vm_object」
+ * 的 entry 一起释放，容易触发 UAF / pmap 崩溃（也就是杀掉 App 后重启）。
+ * ============================================================ */
+#define VM_HIJACK_MAX 64
+
+static struct {
+    uint64_t entry;
+    uint64_t union_word;
+    uint64_t off_word;
+} g_hijacks[VM_HIJACK_MAX];
+static int g_hijack_count = 0;
+
+static void vm_record_hijack(uint64_t entry, uint64_t union_word, uint64_t off_word) {
+    for (int i = 0; i < g_hijack_count; i++) {
+        if (g_hijacks[i].entry == entry) {
+            return;
+        }
+    }
+    if (g_hijack_count < VM_HIJACK_MAX) {
+        g_hijacks[g_hijack_count].entry = entry;
+        g_hijacks[g_hijack_count].union_word = union_word;
+        g_hijacks[g_hijack_count].off_word = off_word;
+        g_hijack_count++;
+    }
+}
+
+void vm_restore_hijacks(void) {
+    if (g_hijack_count <= 0) {
+        return;
+    }
+    LOG_K("=== 收尾：还原 %d 条被改写的 vm_map entry ===", g_hijack_count);
+    for (int i = g_hijack_count - 1; i >= 0; i--) {
+        vm_entry_restore(g_hijacks[i].entry, g_hijacks[i].union_word, g_hijacks[i].off_word);
+    }
+    g_hijack_count = 0;
+    LOG_K("  还原完成");
+}
+
 static bool vm_hijack_self_window_ex(vmobj_t *o, uint64_t objoff, uint8_t shift,
                                      uint64_t size, vmshmem_t *out) {
     if (!o || !out || !o->objectVerified) {
@@ -920,6 +960,8 @@ static bool vm_hijack_self_window_ex(vmobj_t *o, uint64_t objoff, uint8_t shift,
         LOG_ERR("  自己的 entry 是 sub_map，放弃");
         return false;
     }
+
+    vm_record_hijack(e.entry, union_word, off_word);
 
     if (!vm_entry_write_object(e.entry, ctx, o->packedRaw, alias, objoff, shift)) {
         return false;
