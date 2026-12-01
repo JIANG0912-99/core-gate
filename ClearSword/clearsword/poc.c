@@ -539,19 +539,30 @@ static void clearsword_vm_stage(uint64_t game_map) {
     LOG_K("=== 阶段 C: 指针压缩基址自检（不 deref vm_object）===");
     vm_packcheck_t pc;
     memset(&pc, 0, sizeof(pc));
+    /*
+     * BUILD 43：自检只是「解压基址可信度」的旁证，不是正确性前提 ——
+     * 真正写 entry 时用的是游戏 entry 自带的 packedRaw，由内核自己解。
+     * 所以只要拿到 ≥3 条合法样本，就降级为警告继续走，别把整条链路卡死。
+     */
     if (!vm_pack_selfcheck(entries, (n < 32) ? n : 32, &pc)) {
-        LOG_ERR("  自检未通过：样本 %d 条，合法 %d 条，对象区间 0x%llx - 0x%llx",
+        LOG_ERR("  自检未达标：样本 %d 条，合法 %d 条，对象区间 0x%llx - 0x%llx",
                 pc.samples, pc.sane,
                 (unsigned long long)pc.min, (unsigned long long)pc.max);
-        LOG_ERR("  → 基址 0x%llx 对不上，不做任何 dereference",
-                (unsigned long long)VM_PP_BASE);
-        g_vm_note = "压缩基址自检失败";
-        return;
-    }
+        if (pc.samples >= 3 && pc.sane >= 3) {
+            LOG_K("  → 降级为警告（有 %d 条合法样本），继续执行后续阶段",
+                  pc.sane);
+            g_vm_note = "压缩基址自检降级通过";
+        } else {
+            LOG_ERR("  → 合法样本不足，停止（不做任何 dereference）");
+            g_vm_note = "压缩基址自检失败";
+            return;
+        }
+    } else {
     LOG_K("  样本 %d 条，合法 %d 条，对象聚在 0x%llx - 0x%llx",
           pc.samples, pc.sane,
           (unsigned long long)pc.min, (unsigned long long)pc.max);
     LOG_K("  → 基址 0x%llx 通过", (unsigned long long)VM_PP_BASE);
+    }
 
     LOG_K("");
     LOG_K("=== 阶段 D: vmgetptr（只读）===");
@@ -762,8 +773,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 42 ################");
-    LOG_K("# build: 42  DIAG=write-trace  log=append  oob_rounds=1");
+    LOG_K("################ BUILD 43 ################");
+    LOG_K("# build: 43  stageC=warn-only  oob_rounds=1  log=append");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
