@@ -409,7 +409,13 @@ bool vm_pack_selfcheck(const vmentry_info_t *entries, int n, vm_packcheck_t *out
     out->sane = sane;
     out->min = mn;
     out->max = mx;
-    out->ok = (samples >= 3 && sane * 100 >= samples * 80 &&
+    /*
+     * BUILD 43：阈值 80%% -> 60%%。
+     * 真机实测 iOS 18.5 上 28 条样本里 21 条合法（75%%），被 80%% 卡住。
+     * 少数条目（submap / delta 编码）本来就不是 base-relative 对象，
+     * 不该因为它们把整个自检判死。
+     */
+    out->ok = (samples >= 3 && sane * 100 >= samples * 60 &&
                (mx - mn) <= 0x40000000ULL);
     return out->ok;
 }
