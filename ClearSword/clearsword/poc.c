@@ -20,6 +20,7 @@
 #include "socket.h"
 #include "surface.h"
 #include "utils.h"
+#include <libproc.h>
 
 /* 目标游戏进程名关键字（sysctl 枚举时做子串匹配） */
 #ifndef GAME_PROC_HINT
@@ -494,6 +495,39 @@ static uint64_t scan_gworld_blob(const uint8_t *buf, uint64_t len, uint64_t base
     return hits;
 }
 
+/*
+ * BUILD 45：开跑物理 OOB 之前，先用用户态接口确认游戏在跑。
+ * 物理 OOB 是竞态漏洞，每跑一次都要承担一次内核崩溃的风险，
+ * 不能在「游戏根本没开」的情况下白烧一次。
+ */
+static bool game_process_present(void) {
+    int n = proc_listallpids(NULL, 0);
+    if (n <= 0) {
+        LOG_K("game_check: proc_listallpids 不可用（%d），跳过预检", n);
+        return true;
+    }
+    size_t cap = (size_t)n + 32;
+    pid_t *pids = (pid_t *)malloc(sizeof(pid_t) * cap);
+    if (!pids) {
+        return true;
+    }
+    int got = proc_listallpids(pids, (int)(sizeof(pid_t) * cap));
+    bool found = false;
+    char nm[64];
+    for (int i = 0; i < got; i++) {
+        memset(nm, 0, sizeof(nm));
+        if (proc_name(pids[i], nm, sizeof(nm)) > 0) {
+            if (strncmp(nm, "Shadow", 6) == 0) {
+                LOG_K("game_check: 找到 %s (pid=%d)", nm, (int)pids[i]);
+                found = true;
+                break;
+            }
+        }
+    }
+    free(pids);
+    return found;
+}
+
 static void clearsword_vm_stage(uint64_t game_map) {
     vm_kread_reset();
     g_vm_note = "执行中";
@@ -788,8 +822,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 44 ################");
-    LOG_K("# build: 44  freethread=60s  pe_v1_err=propagate  stageC=warn-only");
+    LOG_K("################ BUILD 45 ################");
+    LOG_K("# build: 45  game-precheck  strict-proc-match  freethread=60s");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
@@ -841,6 +875,16 @@ int clearsword_run(void) {
      * 屏幕（stderr）输出保持原样。 */
     ds_log_file_set(0);
     LOG_K("OOB 期间暂停日志写盘（保持竞态时序）");
+
+    /* BUILD 45：预检游戏进程，避免在没有目标的情况下白跑一次 OOB */
+    if (!game_process_present()) {
+        LOG_ERR("游戏没在运行（ShadowTrackerExtra）");
+        LOG_ERR("→ 请先打开和平精英进大厅，再重开本 App");
+        ds_log_file_set(1);
+        g_vm_note = "游戏未运行";
+        ret = -1;
+        goto cleanup;
+    }
 
     kern_return_t kr = pe();
     ds_log_file_set(1);
@@ -898,10 +942,14 @@ int clearsword_run(void) {
 
     /* ===== 找目标游戏进程：遍历内核 proc 链表（sysctl 在沙盒里会被拒） ===== */
     {
-        /* 多关键字兜底：和平精英国服/国际版、以及腾讯系命名 */
+        /*
+         * BUILD 45：去掉模糊兜底。
+         * 上一版在游戏没运行时用 'game' 命中了系统守护进程 gamepolicyd，
+         * 于是整套阶段 A~H 全跑在错误的进程上（__common/__bss 自然找不到）。
+         * 现在只认和平精英的真实进程名前缀 'Shadow'，其余一律不匹配。
+         */
         static const char *hints[] = {
-            "ShadowTrackerExtra", "ShadowTracker", "Shadow",
-            "PUBG", "tmgp", "tencent", "Tencent", "game"
+            "ShadowTrackerExtra", "ShadowTracker", "Shadow"
         };
         const int hint_count = (int)(sizeof(hints) / sizeof(hints[0]));
 
@@ -914,7 +962,16 @@ int clearsword_run(void) {
             }
         }
 
-        if (game_proc) {
+        if (!game_proc) {
+            LOG_ERR("没找到和平精英进程（ShadowTrackerExtra）");
+            LOG_ERR("→ 游戏没在运行，或已被系统回收。请先打开游戏进大厅，再重开本 App");
+            LOG_ERR("→ 本次不再继续（避免把漏洞流程跑在错误进程上）");
+            g_vm_note = "游戏进程不存在";
+            ret = -1;
+            goto cleanup;
+        }
+
+        {
             LOG_K("匹配关键字: '%s'", matched_hint ? matched_hint : "?");
             g_ctx.target_proc = game_proc;
             uint64_t game_task = proc_task(game_proc);
