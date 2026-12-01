@@ -261,6 +261,23 @@ kern_return_t pe_v1(void) {
             }
         }
 
+        /*
+         * BUILD 40：按 Core / opa334 参考实现的做法 —— 失败就停，不做清理。
+         *
+         * 原版（opa334）任何原语失败都直接 exit(0)，而且符号里明确有
+         * "krw_sockets_leak_forever"：故意不释放喷出来的 2 万多个 socket。
+         * 原因：失败时 inpcb 可能已经被写坏（icmp6filt 指向别的 inpcb），
+         * 这时候再 sockets_release() 去 free 它们，就是在半损坏状态上做销毁，
+         * 这才是把「失败」升级成「内核 panic」的那一步。
+         */
+        if (!success) {
+            LOG_ERR("primitive-failed：本轮未成功，立即停止（不释放 socket、不 deallocate 映射）");
+            LOG_ERR("请直接划掉 App 重新打开再试，不要在这里继续操作");
+            free(read_buffer);
+            free(write_buffer);
+            return KERN_FAILURE;
+        }
+
         // deallocate fileport_makeport sockets
         // at this point the target sockets are already back to being fd
         sockets_release();
@@ -745,8 +762,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 39 ################");
-    LOG_K("# build: 39  stageH=1  oob_rounds=4  writes_per_page=2  pcb_locate=round400");
+    LOG_K("################ BUILD 40 ################");
+    LOG_K("# build: 40  stageH=1  oob_rounds=1  fail=stop-no-cleanup");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
@@ -769,7 +786,7 @@ int clearsword_run(void) {
     memset(&g_offsets, 0, sizeof(g_offsets));
     memset(&g_ctx, 0, sizeof(g_ctx));
     kwr_reset_fault();
-    g_ctx.oob_max_attempts = 4;
+    g_ctx.oob_max_attempts = 1;   /* BUILD 40: 一次启动只抽一次，失败即停（同 Core） */
     // 2 pages
     g_ctx.target_file_size = vm_page_size * 2;
     g_ctx.oob_offset = 0x100;
