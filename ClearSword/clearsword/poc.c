@@ -327,7 +327,22 @@ kern_return_t pe(void) {
     } else {
         LOG("running on non-A18 devices");
         pe_init();
-        pe_v1();
+        /*
+         * BUILD 44：pe_v1 的返回值以前被丢掉了，导致 OOB 明明失败，
+         * pe() 仍然一路往下走（拿 0 号 fd 去 setsockopt → "Socket operation on non-socket"）。
+         * 这里把失败透传出去，让 clearsword_run 直接 cleanup。
+         */
+        kern_return_t v1_kr = pe_v1();
+        if (v1_kr != KERN_SUCCESS) {
+            LOG_ERR("pe_v1 失败 kr=%d (%s)，停止后续所有内核操作",
+                    (int)v1_kr, mach_error_string(v1_kr));
+            atomic_store_explicit(&g_ctx.shared->go_sync, 0, memory_order_seq_cst);
+            atomic_store_explicit(&g_ctx.shared->race_sync, 1, memory_order_seq_cst);
+            pthread_join(g_ctx.free_thread, NULL);
+            LOG("highiest_success_idx: %llu", g_ctx.highiest_success_idx);
+            LOG("success_read_count: %llu", g_ctx.success_read_count);
+            return v1_kr;
+        }
     }
 
     // not going to fix typo to keep it close to original
@@ -773,8 +788,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 43 ################");
-    LOG_K("# build: 43  stageC=warn-only  oob_rounds=1  log=append");
+    LOG_K("################ BUILD 44 ################");
+    LOG_K("# build: 44  freethread=60s  pe_v1_err=propagate  stageC=warn-only");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
