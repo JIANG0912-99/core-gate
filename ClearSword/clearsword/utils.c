@@ -40,11 +40,22 @@ void ds_log_open_file(void) {
         return;
     }
     snprintf(g_log_path, sizeof(g_log_path), "%s/Documents/ClearSword_run.log", home);
-    g_log_fp = fopen(g_log_path, "w");
+    /*
+     * BUILD 42：改成追加模式。
+     * 诊断版靠日志定位崩溃点，而 "w" 会在下次启动时把上一次崩溃前的日志清掉，
+     * 一重启证据就没了。改成 "a" 后每次运行追加一段，崩溃现场能留着。
+     */
+    g_log_fp = fopen(g_log_path, "a");
     g_log_bytes = 0;
     if (!g_log_fp) {
         g_log_path[0] = '\0';
         return;
+    }
+    {
+        long sz = ftell(g_log_fp);
+        if (sz > 0) {
+            g_log_bytes = (size_t)sz;
+        }
     }
     time_t now = time(NULL);
     struct tm tmv;
