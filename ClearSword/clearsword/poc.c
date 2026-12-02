@@ -68,7 +68,7 @@ kern_return_t pe_v1(void) {
      * BUILD 48：退回 BUILD 44 的取值（0x2000 页 = 128MB / 1 个 mapping）。
      * BUILD 47 试过 256MB，现象与 44 无法区分，为了「只改一个变量」先还原。
      */
-    uint64_t n_of_total_search_mapping_pages = 0x2000;
+    uint64_t n_of_total_search_mapping_pages = 0x1000;   /* BUILD 50: 128MB -> 64MB，降低 wired 压力 */
     // if (g_ctx.is_a18_devices) {
     //     n_of_total_search_mapping_pages = 0x10 * 0x10;
     // }
@@ -206,8 +206,15 @@ kern_return_t pe_v1(void) {
                 return kr;
             }
 
-            // create surface at search mapping address with mapping size, calls IOSurfacePrefetchPages ("mlocks" the surface...???)
-            surface_mlock(search_mapping_address, search_mapping_size);
+            /*
+             * BUILD 50：mlock 失败就绝对不要进入竞态。
+             * 页没被钉住时，竞态拿到的页会被系统回收 -> 内核崩（开着游戏时的典型现象）。
+             */
+            if (!surface_mlock(search_mapping_address, search_mapping_size)) {
+                LOG_ERR("pe_v1: mlock 失败，跳过本 mapping（不进入竞态）");
+                mach_port_deallocate(mach_task_self(), memory_object);
+                continue;
+            }
 
             // start the party
             uint64_t seeking_offset = 0;
@@ -789,8 +796,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 49 ################");
-    LOG_K("# build: 49  = BUILD34 清理策略 + strict-proc-match + freethread=60s");
+    LOG_K("################ BUILD 50 ################");
+    LOG_K("# build: 50  mlock-null-check  search=64MB  = BUILD34 cleanup + strict match");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
