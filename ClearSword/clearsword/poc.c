@@ -266,20 +266,17 @@ kern_return_t pe_v1(void) {
         }
 
         /*
-         * BUILD 40：按 Core / opa334 参考实现的做法 —— 失败就停，不做清理。
+         * BUILD 49：把 BUILD 40 的「失败不清理」撤回。
          *
-         * 原版（opa334）任何原语失败都直接 exit(0)，而且符号里明确有
-         * "krw_sockets_leak_forever"：故意不释放喷出来的 2 万多个 socket。
-         * 原因：失败时 inpcb 可能已经被写坏（icmp6filt 指向别的 inpcb），
-         * 这时候再 sockets_release() 去 free 它们，就是在半损坏状态上做销毁，
-         * 这才是把「失败」升级成「内核 panic」的那一步。
+         * 40 照抄了 Core 的 krw_sockets_leak_forever，失败后直接 return，
+         * 结果进程继续持有 22528 个 socket + 128MB wired 映射：
+         *   · 用户划掉 App 时，内核要一次性回收 2 万个 inpcb -> 崩溃（跑完就重启）
+         *   · 上一次的泄漏还在，下一次启动就踩脏状态 -> 秒重启
+         * BUILD 34（唯一稳定版本）每次失败都会走下面这段清理，所以能连续跑。
+         * 这里恢复它：失败也要把 socket 和映射还回去，保证每次启动都是干净的。
          */
         if (!success) {
-            LOG_ERR("primitive-failed：本轮未成功，立即停止（不释放 socket、不 deallocate 映射）");
-            LOG_ERR("请直接划掉 App 重新打开再试，不要在这里继续操作");
-            free(read_buffer);
-            free(write_buffer);
-            return KERN_FAILURE;
+            LOG_ERR("本轮未成功，执行清理（释放 socket / 映射），保持系统干净");
         }
 
         // deallocate fileport_makeport sockets
@@ -792,8 +789,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 48 ################");
-    LOG_K("# build: 48  = BUILD44 + strict-proc-match  (OOB 路径与 44 逐字节一致)");
+    LOG_K("################ BUILD 49 ################");
+    LOG_K("# build: 49  = BUILD34 清理策略 + strict-proc-match + freethread=60s");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
@@ -816,7 +813,7 @@ int clearsword_run(void) {
     memset(&g_offsets, 0, sizeof(g_offsets));
     memset(&g_ctx, 0, sizeof(g_ctx));
     kwr_reset_fault();
-    g_ctx.oob_max_attempts = 1;   /* BUILD 40: 一次启动只抽一次，失败即停（同 Core） */
+    g_ctx.oob_max_attempts = 2;   /* BUILD 49: 回到 BUILD 34 的 2 轮（失败会清理，可安全重试） */
     // 2 pages
     g_ctx.target_file_size = vm_page_size * 2;
     g_ctx.oob_offset = 0x100;
