@@ -73,8 +73,14 @@ kern_return_t pe_v1(void) {
     //     n_of_total_search_mapping_pages = 0x10 * 0x10;
     // }
 
-    // 0x8000000 -> 128 mib
-    uint64_t search_mapping_size = 0x2000 * vm_page_size;
+    /*
+     * BUILD 51：search_mapping_size 必须从总页数推导。
+     * BUILD 50 把总页数改成 0x1000(64MB)，这里还写死 0x2000(128MB)，
+     * 于是 n_of_search_mappings = 64MB / 128MB = 0（整数除法）：
+     * 一个 mapping 都没建，一轮扫描都没进，日志里连
+     * "looking in search mapping" 都不出现，两轮全空转。
+     */
+    uint64_t search_mapping_size = n_of_total_search_mapping_pages * vm_page_size;
     // if (g_ctx.is_a18_devices) {
     //     search_mapping_size = (0x10 * vm_page_size) / 4;
     // }
@@ -84,6 +90,19 @@ kern_return_t pe_v1(void) {
 
     // 8
     uint64_t n_of_search_mappings = total_search_mapping_size / search_mapping_size;
+    if (n_of_search_mappings == 0) {
+        n_of_search_mappings = 1;   /* 兜底：绝不允许 0 个 mapping 空转 */
+        LOG_ERR("pe_v1: n_of_search_mappings 算成 0，强制改成 1（total=0x%llx size=0x%llx）",
+                (unsigned long long)total_search_mapping_size,
+                (unsigned long long)search_mapping_size);
+    }
+
+    /* BUILD 51：把算出来的关键参数打出来，避免再次出现「0 个 mapping 空转」 */
+    LOG_K("pe_v1: 搜索空间 total=0x%llx mapping=0x%llx 个数=%llu 页大小=0x%llx",
+          (unsigned long long)total_search_mapping_size,
+          (unsigned long long)search_mapping_size,
+          (unsigned long long)n_of_search_mappings,
+          (unsigned long long)vm_page_size);
 
     // 0xf00
     uint8_t* read_buffer = calloc(1, g_ctx.oob_size);
@@ -796,8 +815,8 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 50 ################");
-    LOG_K("# build: 50  mlock-null-check  search=64MB  = BUILD34 cleanup + strict match");
+    LOG_K("################ BUILD 51 ################");
+    LOG_K("# build: 51  search_size=derived  search=64MB  mlock-null-check");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
