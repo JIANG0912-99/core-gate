@@ -823,8 +823,9 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 52 ################");
-    LOG_K("# build: 52  gate=per-round  free_thread=resident  write-diag=on");
+    LOG_K("################ BUILD 53 ################");
+    LOG_K("# build: 53  map-budget=20000/round  gate=per-round  free_thread=resident");
+    LOG_K("# fix8: 单轮 mach_vm_map 预算 20000 次（BUILD52 五次真机 5/5 都在 OOB 阶段 panic）");
     LOG_K("# fix7: give_up 从进程级死刑改为轮次级信号（free 线程常驻 + 每轮 gate reset）");
     LOG_K("#       卡点 A 根因：写原语入口被 give_up 静默短路，日志无任何 physical_oob_write_mo 错误行");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");

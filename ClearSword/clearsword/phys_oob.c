@@ -18,6 +18,37 @@ static _Atomic int g_gate_short_read_logged = 0;
 static _Atomic int g_gate_short_write_logged = 0;
 
 /*
+ * BUILD 53 —— 单轮 map 预算。
+ *
+ * 5 次真机测试（BUILD 52）暴露出来的事实：
+ *   · gate 已修好（5/5 都有 give_up 0->0 / free_ready=1）
+ *   · 3/5 扫到了 inpcb，1/5 进入 corrupt
+ *   · 5/5 最终都 panic 重启（pmap_enter_options pa 非法）
+ *
+ * panic 与「map 次数」强相关：每一次 mach_vm_map(VM_FLAGS_FIXED|OVERWRITE)
+ * 都在动 pc_address 的 PTE，都可能把一张已被回收的 vm_page 重新 pmap_enter 进来。
+ * 现在一轮最多扫 4096 页 × (最坏 100 次/页) = 40 万次 map，暴露面太大。
+ *
+ * 本版给单轮加一个硬预算：主线程 map 次数到 OOB_MAP_BUDGET 就停。
+ * 真机日志显示命中都发生在 search mapping 的前几页（v2: pcb_start_offset 0xc00，
+ * v3/v4: 0x0），20000 次足够覆盖几百页，把单轮 panic 暴露降一个数量级。
+ */
+#define OOB_MAP_BUDGET 20000ULL
+static _Atomic uint64_t g_oob_map_used = 0;
+
+/* 返回 false = 预算耗尽，调用方必须停止本轮 */
+static bool oob_map_budget_take(void) {
+    uint64_t n = atomic_fetch_add_explicit(&g_oob_map_used, 1, memory_order_relaxed) + 1;
+    if (n > OOB_MAP_BUDGET) {
+        atomic_store_explicit(&g_ctx.shared->give_up, 1, memory_order_release);
+        LOG_ERR("oob: map 预算耗尽（已用 %llu / 上限 %llu），停止本轮扫描",
+                (unsigned long long)n, (unsigned long long)OOB_MAP_BUDGET);
+        return false;
+    }
+    return true;
+}
+
+/*
  * BUILD 52 —— gate（give_up / map_fail）复位。
  *
  * 为什么需要它（卡点 A 的根因）：
@@ -43,10 +74,12 @@ void physical_oob_gate_reset(const char* who) {
     int old_fail = atomic_exchange_explicit(&g_oob_map_fail, 0, memory_order_acq_rel);
     atomic_store_explicit(&g_gate_short_read_logged, 0, memory_order_release);
     atomic_store_explicit(&g_gate_short_write_logged, 0, memory_order_release);
+    uint64_t used = atomic_exchange_explicit(&g_oob_map_used, 0, memory_order_acq_rel);
     int ready = atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire);
-    LOG_K("gate reset(%s): give_up %d->0  map_fail %d->0  free_ready=%d  krw_dead=%d  free_fail_count=%llu",
+    LOG_K("gate reset(%s): give_up %d->0  map_fail %d->0  free_ready=%d  krw_dead=%d  free_fail_count=%llu  map_used=%llu/%llu",
           (who != NULL) ? who : "-", old_gu, old_fail, ready, KRW_ALIVE() ? 0 : 1,
-          (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
+          (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed),
+          (unsigned long long)used, (unsigned long long)OOB_MAP_BUDGET);
 }
 
 /*
@@ -126,6 +159,12 @@ kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                 return KERN_FAILURE;
             }
             sched_yield();
+        }
+
+        /* BUILD 53：每一次 FIXED|OVERWRITE 都是 panic 暴露面，先过预算 */
+        if (!oob_map_budget_take()) {
+            atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
+            return KERN_FAILURE;
         }
 
         mach_vm_address_t map_addr = g_ctx.pc_address;
@@ -253,6 +292,12 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                 return KERN_FAILURE;
             }
             sched_yield();
+        }
+
+        /* BUILD 53：写原语的 20 轮 map 同样计入预算，超了就本轮作废 */
+        if (!oob_map_budget_take()) {
+            atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
+            return KERN_FAILURE;
         }
 
         mach_vm_address_t map_addr = g_ctx.pc_address;
