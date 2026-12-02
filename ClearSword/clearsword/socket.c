@@ -266,7 +266,13 @@ kern_return_t find_and_corrupt_socket(mach_port_t memory_object, mach_vm_offset_
         }
     }
     if (!corrupted) {
-        LOG_K("corrupt: 本页未成功，返回上层继续扫下一页");
+        /*
+         * BUILD 52：这行以前写作「本页未成功」，配合下面那句
+         * "failed to corrupt control_socket at idx" 会让人误判成「PCB 没定位到」。
+         * 实际上能走到这里说明 gencnt 已经匹配（PCB 定位成功），
+         * 失败的是「写」或者「读回校验」。把语义写清楚，避免下一版改错方向。
+         */
+        LOG_K("corrupt: 写/读回校验未通过（PCB 已定位成功，失败的是写入这一步）");
     }
 
     // convert back to fd
@@ -295,6 +301,12 @@ kern_return_t find_and_corrupt_socket(mach_port_t memory_object, mach_vm_offset_
         return KERN_SUCCESS;
     }
 
-    LOG("failed to corrupt control_socket at idx: %#zx", control_socket_idx);
+    /*
+     * BUILD 52：原来的 "failed to corrupt control_socket" 有歧义 ——
+     * 它不是「没找到 control_socket」，而是「找到了但写没生效」。
+     * 真正的失败原因看上面第一行 [krw]（gate 短路 / 写原语 / 读回校验）。
+     */
+    LOG("control_socket 已定位（idx=%#zx），但 icmp6filt 指针未被改写：读回仍是默认值",
+        control_socket_idx);
     return KERN_FAILURE;  // whoever came up with returning -1 when success returns KERN_SUCCESS???
 }

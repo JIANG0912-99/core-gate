@@ -88,7 +88,16 @@ typedef struct free_thread_shared {
     /* 新增：物理 OOB 阶段状态，供主线程轮询后决定是否降级 */
     _Atomic uint64_t fail_count;
     _Atomic uint64_t last_kr;
-    _Atomic int give_up;      /* 1 = 不再尝试 mach_vm_map */
+    /*
+     * BUILD 52：give_up 从「进程级死刑」降级为「轮次级信号」。
+     *   原语义：一旦置 1，physical_oob_read_mo / physical_oob_write_mo
+     *   入口就直接 return KERN_FAILURE 且永不复位 —— free 线程一次抖动
+     *   （连续 3 次 mach_vm_map 失败）就把整条链路废掉，而且不打任何日志。
+     *   新语义：仍然会置位，但 free 线程不再因此退出，pe_v1 每轮开始前由
+     *   physical_oob_gate_reset() 清零，最坏只废掉一轮。
+     */
+    _Atomic int give_up;      /* 1 = 本轮不再尝试 mach_vm_map（可被 reset 清零） */
+    _Atomic int free_ready;   /* 1 = free 线程已进入主循环（诊断用） */
 } free_thread_shared_t;
 
 typedef struct mlock_surfaces {

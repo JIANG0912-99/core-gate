@@ -13,6 +13,41 @@
 #define OOB_RETRY_LIMIT 3
 
 static _Atomic int g_oob_map_fail = 0;
+/* BUILD 52：入口短路只打印一次，避免 4096 页扫描把日志刷爆（读/写各一个） */
+static _Atomic int g_gate_short_read_logged = 0;
+static _Atomic int g_gate_short_write_logged = 0;
+
+/*
+ * BUILD 52 —— gate（give_up / map_fail）复位。
+ *
+ * 为什么需要它（卡点 A 的根因）：
+ *   give_up 一旦被置 1，physical_oob_read_mo / physical_oob_write_mo 的入口
+ *   就 `return KERN_FAILURE`，而且这个分支【不打任何日志】。
+ *   BUILD 51 的真机日志里：
+ *       [krw] corrupt try 0/2
+ *       [err] corrupt: 第 0 次写失败，放弃本页
+ *   两行之间没有 "physical_oob_write_mo: 看门狗超时 / race_sync 未归零 /
+ *   mach_vm_map 失败" 中的任何一条 —— 说明不是函数体内失败，而是入口短路。
+ *   入口只有两个条件：!KRW_ALIVE() 与 give_up；OOB 阶段没有任何 KRW_FAIL()
+ *   调用点，g_krw_dead 必为 0，所以唯一可能就是 give_up = 1。
+ *
+ *   give_up 是 free 线程「连续 3 次 mach_vm_map 失败」置的（瞬时抖动），
+ *   但旧实现把它当成进程级死刑且永不复位。本函数在 pe_v1 每轮开始前清零，
+ *   把它的影响限制在「本轮」。
+ */
+void physical_oob_gate_reset(const char* who) {
+    if (g_ctx.shared == NULL) {
+        return;
+    }
+    int old_gu = atomic_exchange_explicit(&g_ctx.shared->give_up, 0, memory_order_acq_rel);
+    int old_fail = atomic_exchange_explicit(&g_oob_map_fail, 0, memory_order_acq_rel);
+    atomic_store_explicit(&g_gate_short_read_logged, 0, memory_order_release);
+    atomic_store_explicit(&g_gate_short_write_logged, 0, memory_order_release);
+    int ready = atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire);
+    LOG_K("gate reset(%s): give_up %d->0  map_fail %d->0  free_ready=%d  krw_dead=%d  free_fail_count=%llu",
+          (who != NULL) ? who : "-", old_gu, old_fail, ready, KRW_ALIVE() ? 0 : 1,
+          (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
+}
 
 /*
  * 在 PurpleGfxMem 里建立物理连续映射。
@@ -45,10 +80,18 @@ kern_return_t initialize_physical_read_write(mach_vm_size_t contiguous_mapping_s
 kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                                    uint64_t size, uint64_t offset, uint8_t* buffer) {
     if (!KRW_ALIVE()) {
+        if (atomic_exchange_explicit(&g_gate_short_read_logged, 1, memory_order_acq_rel) == 0) {
+            LOG_ERR("physical_oob_read_mo: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
+        }
         return KERN_FAILURE;
     }
     /* free_thread 已宣告放弃：不再发新的竞态请求，直接让上层走降级 */
     if (atomic_load_explicit(&g_ctx.shared->give_up, memory_order_acquire)) {
+        if (atomic_exchange_explicit(&g_gate_short_read_logged, 1, memory_order_acq_rel) == 0) {
+            LOG_ERR("physical_oob_read_mo: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 等下一轮 gate reset",
+                    atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire),
+                    (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
+        }
         return KERN_FAILURE;
     }
 
@@ -155,9 +198,22 @@ kern_return_t physical_oob_read_mo_with_retry(mach_port_t memory_object,
 kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                                     uint64_t size, uint64_t offset, uint8_t* buffer) {
     if (!KRW_ALIVE()) {
+        if (atomic_exchange_explicit(&g_gate_short_write_logged, 1, memory_order_acq_rel) == 0) {
+            LOG_ERR("physical_oob_write_mo: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
+        }
         return KERN_FAILURE;
     }
     if (atomic_load_explicit(&g_ctx.shared->give_up, memory_order_acquire)) {
+        /*
+         * BUILD 52：这一行是卡点 A 的「验尸报告」。
+         * BUILD 51 在这里静默 return，导致日志只能看到「第 0 次写失败」，
+         * 无法区分是竞态失败还是 gate 短路。现在一眼可见。
+         */
+        if (atomic_exchange_explicit(&g_gate_short_write_logged, 1, memory_order_acq_rel) == 0) {
+            LOG_ERR("physical_oob_write_mo: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 写原语被跳过",
+                    atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire),
+                    (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
+        }
         return KERN_FAILURE;
     }
 
@@ -220,5 +276,11 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
     }
 
     atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
+    /*
+     * BUILD 52：写原语真正跑完（20 轮 map 全部提交）才走到这里。
+     * 上一版这条路径完全静默，无法区分「写了 20 轮」和「一次都没写」。
+     * 这行在竞态窗口之外打印，不影响 OOB 时序。
+     */
+    LOG_K("physical_oob_write_mo: 完成 20 轮 map（本页写窗口已提交，map_fails=%d）", write_map_fails);
     return KERN_SUCCESS;
 }

@@ -149,6 +149,14 @@ kern_return_t pe_v1(void) {
             return KERN_FAILURE;
         }
         LOG_K("pe_v1: 第 %d/%d 轮物理 OOB 尝试", round + 1, max_rounds);
+        /*
+         * BUILD 52（卡点 A 的唯一变量）：
+         * give_up 是粘滞标志，旧版一旦被 free 线程置位就永久短路
+         * physical_oob_read_mo / physical_oob_write_mo，而且入口不打日志。
+         * 每轮开始前清零，让「上一轮被判定不可用」不影响本轮。
+         * 这行日志同时给出 free_ready，用来区分「gate 短路」与「线程已死」。
+         */
+        physical_oob_gate_reset("pe_v1 round start");
         if (round > 0) {
             usleep(800 * 1000);   /* 两轮之间冷却 0.8s，让 socket/映射状态沉淀一下 */
         }
@@ -815,8 +823,10 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 51 ################");
-    LOG_K("# build: 51  search_size=derived  search=64MB  mlock-null-check");
+    LOG_K("################ BUILD 52 ################");
+    LOG_K("# build: 52  gate=per-round  free_thread=resident  write-diag=on");
+    LOG_K("# fix7: give_up 从进程级死刑改为轮次级信号（free 线程常驻 + 每轮 gate reset）");
+    LOG_K("#       卡点 A 根因：写原语入口被 give_up 静默短路，日志无任何 physical_oob_write_mo 错误行");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
     LOG_K("#         + 多页窗口读 vm_map_window / vm_read_remote");
     LOG_K("#         + 阶段 G：游戏 Mach-O 头 + LC_SEGMENT_64 段表");
@@ -829,6 +839,7 @@ int clearsword_run(void) {
     LOG_K("# fix2: nentries=+0x20");
     LOG_K("# fix3: VM_MIN_KERNEL_ADDRESS=0xFFFFFFDC00000000（不是 0xffffffe000000000）");
     LOG_K("# expected: '=== 最终结论 ===' 游戏用户态内存读取 = 成功 + 段表打印");
+    LOG_K("# watch: 'gate reset' 的 give_up 前值应为 0；若为 1 说明上一轮被 free 线程判死过（本版已可恢复）");
     LOG_K("##########################################");
     LOG_K("日志文件: %s", ds_log_path());
 
