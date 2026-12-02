@@ -33,7 +33,18 @@ static _Atomic int g_gate_short_write_logged = 0;
  * 真机日志显示命中都发生在 search mapping 的前几页（v2: pcb_start_offset 0xc00，
  * v3/v4: 0x0），20000 次足够覆盖几百页，把单轮 panic 暴露降一个数量级。
  */
-#define OOB_MAP_BUDGET 20000ULL
+/*
+ * BUILD 54：20000 -> 100000。
+ *
+ * BUILD 53 五次真机统计（全部不崩、全部不命中）：
+ *   20000 次 map 只换来 12~57 次真正换页成功（0.06%），
+ *   每次成功读只有 0xf00 字节、且 seeking_offset 每次 +0x4000（漏掉 0x3100），
+ *   实际覆盖只有 46KB~219KB —— 在 64MB 搜索空间里连 0.4% 都不到。
+ * 所以 20000 的瓶颈是「覆盖量」，不是「命中率」。提到 100000 后
+ * 预期成功读 60~285 次、覆盖 230KB~1.1MB，同时仍在五次实测的安全区内
+ * （20000 次 5/5 不崩，100000 次是 5 倍暴露，崩了就回退 60000）。
+ */
+#define OOB_MAP_BUDGET 100000ULL
 static _Atomic uint64_t g_oob_map_used = 0;
 
 /* 返回 false = 预算耗尽，调用方必须停止本轮 */

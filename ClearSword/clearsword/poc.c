@@ -254,7 +254,12 @@ kern_return_t pe_v1(void) {
             while (seeking_offset <= search_mapping_size - contiguous_mapping_size) {  // contiguous_mapping_size
                 if (!KRW_ALIVE() ||
                     atomic_load_explicit(&g_ctx.shared->give_up, memory_order_acquire)) {
-                    LOG_K("pe_v1: 物理 OOB 已被判定不可用，跳出扫描");
+                    /* BUILD 54：把「扫到哪」打出来 —— 预算耗尽时才知道覆盖率够不够 */
+                    LOG_K("pe_v1: 物理 OOB 已被判定不可用，跳出扫描（已扫 offset=0x%llx，第 %llu/%llu 页，本轮成功读 %llu 次）",
+                          (unsigned long long)seeking_offset,
+                          (unsigned long long)(seeking_offset / vm_page_size),
+                          (unsigned long long)(search_mapping_size / vm_page_size),
+                          (unsigned long long)g_ctx.success_read_count);
                     aborted = true;
                     break;
                 }
@@ -823,9 +828,10 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 53 ################");
-    LOG_K("# build: 53  map-budget=20000/round  gate=per-round  free_thread=resident");
-    LOG_K("# fix8: 单轮 mach_vm_map 预算 20000 次（BUILD52 五次真机 5/5 都在 OOB 阶段 panic）");
+    LOG_K("################ BUILD 54 ################");
+    LOG_K("# build: 54  map-budget=100000/round  gate=per-round  free_thread=resident");
+    LOG_K("# fix9: 单轮 map 预算 20000->100000（BUILD53 五次实测 0.06% 换页率，20000 只覆盖 46~219KB）");
+    LOG_K("# fix8: 单轮 mach_vm_map 预算（BUILD52 五次真机 5/5 都在 OOB 阶段 panic）");
     LOG_K("# fix7: give_up 从进程级死刑改为轮次级信号（free 线程常驻 + 每轮 gate reset）");
     LOG_K("#       卡点 A 根因：写原语入口被 give_up 静默短路，日志无任何 physical_oob_write_mo 错误行");
     LOG_K("# features: lara vm.m 移植（vmgetptr + vmcreateshmemwithobj）");
