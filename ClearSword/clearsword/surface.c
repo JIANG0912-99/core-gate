@@ -12,6 +12,18 @@ IOSurfaceRef create_surface_with_address(mach_vm_address_t address, mach_vm_size
     CFDictionarySetValue(properties, CFSTR("IOSurfaceAllocSize"), CFNUM(size));
 
     IOSurfaceRef surface = IOSurfaceCreate(properties);
+    /*
+     * BUILD 50：必须检查 NULL。
+     * 内存压力大时（例如和平精英已占用 3GB+）IOSurfaceCreate 会失败，
+     * 原来直接 IOSurfacePrefetchPages(NULL)，页根本没被钉住，
+     * 竞态拿到的页随后被系统回收 -> 内核崩。这就是「开着游戏就重启」的直接原因。
+     */
+    if (surface == NULL) {
+        LOG_ERR("create_surface_with_address: IOSurfaceCreate 失败（内存不足？size=0x%llx）",
+                (unsigned long long)size);
+        CFRelease(properties);
+        return NULL;
+    }
     IOSurfacePrefetchPages(surface);  // prefetches all pages for the iosurface ("mlocks" them into memory)
     CFRelease(properties);
 
@@ -59,13 +71,22 @@ kern_return_t create_physically_contiguous_mapping(mach_port_t* port_out, mach_v
     return KERN_SUCCESS;
 }
 
-void surface_mlock(mach_vm_address_t address, mach_vm_size_t size) {
+bool surface_mlock(mach_vm_address_t address, mach_vm_size_t size) {
     // create surface at address with size, and "mlock" it with IOSurfacePrefetchPages
     IOSurfaceRef surface = create_surface_with_address(address, size);
+    if (surface == NULL) {
+        LOG_ERR("surface_mlock 失败：无法钉住 0x%llx 字节（内存压力）", (unsigned long long)size);
+        return false;
+    }
     size_t idx = g_ctx.mlock_surfaces_count++;
-    assert(idx < MAX_LOCKED_SURFACES);
+    if (idx >= MAX_LOCKED_SURFACES) {
+        LOG_ERR("surface_mlock: 超出 MAX_LOCKED_SURFACES");
+        CFRelease(surface);
+        return false;
+    }
     g_ctx.mlock_surfaces[idx].address = address;
     g_ctx.mlock_surfaces[idx].surface = surface;
+    return true;
 }
 
 void surface_munlock(mach_vm_address_t address) {
