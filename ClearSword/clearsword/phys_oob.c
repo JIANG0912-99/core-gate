@@ -47,6 +47,10 @@ static _Atomic int g_gate_short_write_logged = 0;
  * 继续观察命中位置。若 20 万次仍 0 命中，则说明瓶颈是 23% 的窗口覆盖率
  * （oob_size=0xf00 vs step=0x4000），不再是预算问题。
  */
+/*
+ * BUILD 56 起预算保持 200000：三次实测已扫 487/671/552 页（12~16%），
+ * 瓶颈已确认不是预算，而是窗口覆盖率 —— oob_size 已在 poc.c 提到 0x3f00。
+ */
 #define OOB_MAP_BUDGET 200000ULL
 static _Atomic uint64_t g_oob_map_used = 0;
 
