@@ -10,7 +10,7 @@
 /* 单次 OOB 恢复映射的连续失败阈值：超过就认为地址空间已不可用 */
 #define OOB_MAP_FAIL_LIMIT 3
 /* with_retry 的最大轮数（原来是无限） */
-#define OOB_RETRY_LIMIT 3
+#define OOB_RETRY_LIMIT 8
 
 static _Atomic int g_oob_map_fail = 0;
 /* BUILD 52：入口短路只打印一次，避免 4096 页扫描把日志刷爆（读/写各一个） */
@@ -70,12 +70,12 @@ static bool oob_map_budget_take(void) {
  * BUILD 52 —— gate（give_up / map_fail）复位。
  *
  * 为什么需要它（卡点 A 的根因）：
- *   give_up 一旦被置 1，physical_oob_read_mo / physical_oob_write_mo 的入口
+ *   give_up 一旦被置 1，cs_read / cs_write 的入口
  *   就 `return KERN_FAILURE`，而且这个分支【不打任何日志】。
  *   BUILD 51 的真机日志里：
  *       [krw] corrupt try 0/2
  *       [err] corrupt: 第 0 次写失败，放弃本页
- *   两行之间没有 "physical_oob_write_mo: 看门狗超时 / race_sync 未归零 /
+ *   两行之间没有 "cs_write: 看门狗超时 / race_sync 未归零 /
  *   mach_vm_map 失败" 中的任何一条 —— 说明不是函数体内失败，而是入口短路。
  *   入口只有两个条件：!KRW_ALIVE() 与 give_up；OOB 阶段没有任何 KRW_FAIL()
  *   调用点，g_krw_dead 必为 0，所以唯一可能就是 give_up = 1。
@@ -84,7 +84,7 @@ static bool oob_map_budget_take(void) {
  *   但旧实现把它当成进程级死刑且永不复位。本函数在 pe_v1 每轮开始前清零，
  *   把它的影响限制在「本轮」。
  */
-void physical_oob_gate_reset(const char* who) {
+void cs_gate_reset(const char* who) {
     if (g_ctx.shared == NULL) {
         return;
     }
@@ -104,7 +104,7 @@ void physical_oob_gate_reset(const char* who) {
  * 在 PurpleGfxMem 里建立物理连续映射。
  * 失败返回错误码（原实现会 while(1) 卡死）。
  */
-kern_return_t initialize_physical_read_write(mach_vm_size_t contiguous_mapping_size) {
+kern_return_t cs_init(mach_vm_size_t contiguous_mapping_size) {
     g_ctx.pc_size = contiguous_mapping_size;
     kern_return_t kr = create_physically_contiguous_mapping(&g_ctx.pc_object, &g_ctx.pc_address, g_ctx.pc_size);
     if (kr != KERN_SUCCESS) {
@@ -128,18 +128,18 @@ kern_return_t initialize_physical_read_write(mach_vm_size_t contiguous_mapping_s
     return KERN_SUCCESS;
 }
 
-kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
+kern_return_t cs_read(mach_port_t mo, mach_vm_offset_t mo_offset,
                                    uint64_t size, uint64_t offset, uint8_t* buffer) {
     if (!KRW_ALIVE()) {
         if (atomic_exchange_explicit(&g_gate_short_read_logged, 1, memory_order_acq_rel) == 0) {
-            LOG_ERR("physical_oob_read_mo: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
+            LOG_ERR("cs_read: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
         }
         return KERN_FAILURE;
     }
     /* free_thread 已宣告放弃：不再发新的竞态请求，直接让上层走降级 */
     if (atomic_load_explicit(&g_ctx.shared->give_up, memory_order_acquire)) {
         if (atomic_exchange_explicit(&g_gate_short_read_logged, 1, memory_order_acq_rel) == 0) {
-            LOG_ERR("physical_oob_read_mo: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 等下一轮 gate reset",
+            LOG_ERR("cs_read: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 等下一轮 gate reset",
                     atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire),
                     (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
         }
@@ -186,8 +186,8 @@ kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
             if (!KRW_ALIVE()) {
                 break;
             }
-            if (++wait_spins > 20000) {
-                LOG_ERR("physical_oob_read_mo: race_sync 未归零，free_thread 疑似已退出");
+            if (++wait_spins > 2000000) {
+                LOG_ERR("cs_read: race_sync 未归零，free_thread 疑似已退出");
                 atomic_store_explicit(&g_ctx.shared->race_sync, 0, memory_order_seq_cst);
                 atomic_store_explicit(&g_ctx.shared->give_up, 1, memory_order_release);
                 return KERN_FAILURE;
@@ -207,16 +207,12 @@ kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                         VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, g_ctx.pc_object, 0, false,
                         VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            LOG_ERR("physical_oob_read_mo: mach_vm_map: %s (%d)", mach_error_string(kr), kr);
-            int fails = atomic_fetch_add_explicit(&g_oob_map_fail, 1, memory_order_seq_cst) + 1;
+            LOG_ERR("cs_read: mach_vm_map: %s (%d)", mach_error_string(kr), kr);
+            atomic_fetch_add_explicit(&g_oob_map_fail, 1, memory_order_seq_cst);
             atomic_store_explicit(&g_ctx.shared->last_kr, (uint64_t)kr, memory_order_seq_cst);
             atomic_fetch_add_explicit(&g_ctx.shared->fail_count, 1, memory_order_seq_cst);
-            if (fails >= OOB_MAP_FAIL_LIMIT) {
-                LOG_ERR("physical_oob_read_mo: 连续 %d 次映射失败，放弃物理 OOB 路径", fails);
-                atomic_store_explicit(&g_ctx.shared->give_up, 1, memory_order_release);
-                KRW_FAIL(kr);
-                return kr;
-            }
+            /* BUILD 61：与 Core 一致 —— 一次 map 失败就返回，不累计放弃 */
+            LOG_ERR("cs_read: mach_vm_map 失败 %s (%d)", mach_error_string(kr), kr);
             return kr;
         }
         atomic_store_explicit(&g_oob_map_fail, 0, memory_order_seq_cst);
@@ -248,7 +244,7 @@ kern_return_t physical_oob_read_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
  * 原来这里是 while(true) 无限重试。现在限制轮数，超限返回错误，
  * 让上层（pe_v1）决定是重来一轮还是整体降级。
  */
-kern_return_t physical_oob_read_mo_with_retry(mach_port_t memory_object,
+kern_return_t cs_read_retry(mach_port_t memory_object,
                                               mach_vm_offset_t seeking_offset,
                                               uint64_t oob_size, uint64_t oob_offset,
                                               uint8_t* read_buffer) {
@@ -259,7 +255,7 @@ kern_return_t physical_oob_read_mo_with_retry(mach_port_t memory_object,
         if (atomic_load_explicit(&g_ctx.shared->give_up, memory_order_acquire)) {
             return KERN_FAILURE;
         }
-        kern_return_t kr = physical_oob_read_mo(memory_object, seeking_offset,
+        kern_return_t kr = cs_read(memory_object, seeking_offset,
                                                 oob_size, oob_offset, read_buffer);
         if (kr == KERN_SUCCESS) {
             return KERN_SUCCESS;
@@ -268,11 +264,11 @@ kern_return_t physical_oob_read_mo_with_retry(mach_port_t memory_object,
     return KERN_FAILURE;
 }
 
-kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
+kern_return_t cs_write(mach_port_t mo, mach_vm_offset_t mo_offset,
                                     uint64_t size, uint64_t offset, uint8_t* buffer) {
     if (!KRW_ALIVE()) {
         if (atomic_exchange_explicit(&g_gate_short_write_logged, 1, memory_order_acq_rel) == 0) {
-            LOG_ERR("physical_oob_write_mo: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
+            LOG_ERR("cs_write: 入口短路 KRW_ALIVE=0（g_krw_dead 已置位）");
         }
         return KERN_FAILURE;
     }
@@ -283,7 +279,7 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
          * 无法区分是竞态失败还是 gate 短路。现在一眼可见。
          */
         if (atomic_exchange_explicit(&g_gate_short_write_logged, 1, memory_order_acq_rel) == 0) {
-            LOG_ERR("physical_oob_write_mo: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 写原语被跳过",
+            LOG_ERR("cs_write: 入口短路 give_up=1（free_ready=%d fail_count=%llu）→ 写原语被跳过",
                     atomic_load_explicit(&g_ctx.shared->free_ready, memory_order_acquire),
                     (unsigned long long)atomic_load_explicit(&g_ctx.shared->fail_count, memory_order_relaxed));
         }
@@ -308,7 +304,7 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
         }
         clock_gettime(CLOCK_MONOTONIC, &wd_now);
         if ((wd_now.tv_sec - wd_t0.tv_sec) >= 2) {
-            LOG_ERR("physical_oob_write_mo: 看门狗超时 2s（try %llu/%d），放弃写入",
+            LOG_ERR("cs_write: 看门狗超时 2s（try %llu/%d），放弃写入",
                     (unsigned long long)try_idx, 20);
             atomic_store_explicit(&g_ctx.shared->target_object_sync, 0, memory_order_seq_cst);
             return KERN_FAILURE;
@@ -321,9 +317,9 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
             if (!KRW_ALIVE()) {
                 break;
             }
-            if (++wait_spins > 20000) {
+            if (++wait_spins > 2000000) {
                 atomic_store_explicit(&g_ctx.shared->race_sync, 0, memory_order_seq_cst);
-                LOG_ERR("physical_oob_write_mo: race_sync 未归零");
+                LOG_ERR("cs_write: race_sync 未归零");
                 return KERN_FAILURE;
             }
             sched_yield();
@@ -341,16 +337,13 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
                         VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, g_ctx.pc_object, 0, false,
                         VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            LOG_ERR("physical_oob_write_mo: mach_vm_map: %s (%d) 第 %d 次",
+            LOG_ERR("cs_write: mach_vm_map 失败 %s (%d) 第 %d 轮",
                     mach_error_string(kr), kr, write_map_fails + 1);
             write_map_fails++;
             atomic_store_explicit(&g_ctx.shared->last_kr, (uint64_t)kr, memory_order_seq_cst);
             atomic_fetch_add_explicit(&g_ctx.shared->fail_count, 1, memory_order_seq_cst);
-            /* 连续失败到阈值才放弃这一轮，不因为一次抖动就整体停摆 */
-            if (write_map_fails >= OOB_MAP_FAIL_LIMIT) {
-                return kr;
-            }
-            continue;
+            /* BUILD 61：与 Core 一致 —— 一次失败就退出本页写窗口 */
+            return kr;
         }
         write_map_fails = 0;
     }
@@ -361,6 +354,6 @@ kern_return_t physical_oob_write_mo(mach_port_t mo, mach_vm_offset_t mo_offset,
      * 上一版这条路径完全静默，无法区分「写了 20 轮」和「一次都没写」。
      * 这行在竞态窗口之外打印，不影响 OOB 时序。
      */
-    LOG_K("physical_oob_write_mo: 完成 20 轮 map（本页写窗口已提交，map_fails=%d）", write_map_fails);
+    LOG_K("cs_write: 完成 20 轮 map（本页写窗口已提交，map_fails=%d）", write_map_fails);
     return KERN_SUCCESS;
 }
