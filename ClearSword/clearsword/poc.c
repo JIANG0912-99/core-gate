@@ -828,8 +828,9 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 58 ################");
-    LOG_K("# build: 58  oob=0xf00  offset-rotate=4  map-budget=200000/round");
+    LOG_K("################ BUILD 59 ################");
+    LOG_K("# build: 59  oob=0xf00  offset-rotate=4  iov-follows-offset  map-budget=200000");
+    LOG_K("# fix14: iov_base/文件offset 跟着 oob_offset 移动（BUILD58 四次 4/4 崩：offset 越大写量越大）");
     LOG_K("# fix13: oob_offset 4 选 1 轮换（窗口大小固定 0xf00，多次运行叠加覆盖整页）");
     LOG_K("# fix12: oob_size 0x3f00->0x1700（BUILD56 四次 4/4 崩；二分法找安全窗口）");
     LOG_K("# fix11: oob_size 0xf00->0x3f00（窗口覆盖率 23%->98%；11 次实测实际只读到 1.6~3.7% 内存）");
