@@ -828,8 +828,10 @@ int clearsword_run(void) {
     ds_log_open_file();
 
     /* 版本标记：一眼确认装的是哪个包 */
-    LOG_K("################ BUILD 59 ################");
-    LOG_K("# build: 59  oob=0xf00  offset-rotate=4  iov-follows-offset  map-budget=200000");
+    LOG_K("################ BUILD 60 · STABLE ################");
+    LOG_K("# build: 60-stable  oob=0xf00 offset=0x100 map-budget=200000  （= BUILD55 配置）");
+    LOG_K("# 稳定基线：11 次真机 (+BUILD53/54/55) 连续 0 panic，不要改窗口参数");
+    LOG_K("# fix15: 回退 BUILD59 的 iov 平移与 offset 轮换，回到 BUILD55 固定窗口");
     LOG_K("# fix14: iov_base/文件offset 跟着 oob_offset 移动（BUILD58 四次 4/4 崩：offset 越大写量越大）");
     LOG_K("# fix13: oob_offset 4 选 1 轮换（窗口大小固定 0xf00，多次运行叠加覆盖整页）");
     LOG_K("# fix12: oob_size 0x3f00->0x1700（BUILD56 四次 4/4 崩；二分法找安全窗口）");
@@ -891,13 +893,28 @@ int clearsword_run(void) {
      *   iov = pc_address + [0x3f00, 0x7c00) < 0x8000 ✓
      *   pread = 0x3f00+0x2e00 = 0x6d00 起读 0xf00 -> [0x6d00, 0x7c00) ✓
      */
-    {
-        static const uint64_t k_oob_offsets[4] = {0x100, 0x1000, 0x1f00, 0x2e00};
-        g_ctx.oob_offset = k_oob_offsets[arc4random_uniform(4)];
-    }
+    /*
+     * ============================================================
+     * BUILD 60 · STABLE BASELINE —— 这一组参数请不要再改
+     * ============================================================
+     * 0xf00 / 0x100 / 200000 是 11 次真机连续 0 panic 的安全点。
+     *
+     * 已经被真机否决的方向（BUILD 56~59，共 15 次运行）：
+     *   oob_size 0x1700  -> 3/3 panic
+     *   oob_size 0x3f00  -> 4/4 panic
+     *   oob_offset 轮换 + 拉长 iov   -> 4/4 panic（写量随 offset 增长）
+     *   oob_offset 轮换 + 平移 iov   -> 竞态失效
+     *       （offset=0x100 时 iov_base 挪到 0x4000，写不再跨 cluster 边界，
+     *         2001 页 0 次成功读）
+     *
+     * 结论：窗口大小和位置都被 cluster 边界锁死，不是参数问题。
+     * 详见 BUILD56_说明.md ~ BUILD59_说明.md。
+     * ============================================================
+     */
+    g_ctx.oob_offset = 0x100;
     g_ctx.oob_size = 0xf00;
     g_ctx.n_of_oob_pages = 2;
-    LOG_K("oob window: offset=0x%llx size=0x%llx（4 选 1 轮换，多次运行覆盖整页）",
+    LOG_K("oob window: offset=0x%llx size=0x%llx（STABLE 固定值，iov 跨 0x4000 cluster 边界）",
           (unsigned long long)g_ctx.oob_offset, (unsigned long long)g_ctx.oob_size);
 
     arc4random_buf(&g_ctx.random_marker, sizeof(g_ctx.random_marker));
