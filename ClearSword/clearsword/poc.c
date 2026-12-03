@@ -1171,11 +1171,10 @@ int clearsword_run(void) {
                     } else {
                         LOG_ERR("xpf 解析失败（kernelcache 下载或加载问题）");
                     }
-                }
-#endif
-                 else {
+                } else {
                     LOG_ERR("xpf_bridge 初始化失败（dylib 是否在 IPA 里？）");
                 }
+#endif
 
                 /* 汇总框 */
                 LOG_K("");
